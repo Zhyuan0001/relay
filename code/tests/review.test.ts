@@ -11,18 +11,25 @@ test('review: accept creates versions, rollback restores, ignore removes from in
     const review = new ReviewService(env.store);
     const pending = review.inbox(env.workspace.id);
     assert.ok(pending.length >= 2);
+    assert.ok(pending.some((candidate) => candidate.status === 'conflict'));
     const first = pending[0];
     const accepted = review.accept(first.id);
     assert.equal(accepted.version.versionNo, 1);
     const acceptedAgain = review.accept(first.id);
     assert.equal(acceptedAgain.version.versionNo, 2);
     assert.equal(review.versions(accepted.item.id).length, 2);
+    const diffs = review.versionsWithDiff(accepted.item.id);
+    assert.equal(diffs.length, 2);
+    assert.match(diffs[0].diff, /\+\S/);
+    assert.equal(diffs[1].diff, '');
 
-    review.rollback(accepted.item.id, 1);
+    const rolled = review.rollback(accepted.item.id, 1);
+    assert.equal(rolled.currentVersion, 3);
+    assert.equal(review.versions(accepted.item.id).length, 3);
     const item = review.dossier(env.workspace.id).find((entry) => entry.id === accepted.item.id);
     assert.equal(item?.statement, first.statement);
-    const version3 = review.accept(first.id);
-    assert.equal(version3.version.versionNo, 3);
+    const version4 = review.accept(first.id);
+    assert.equal(version4.version.versionNo, 4);
 
     const second = review.inbox(env.workspace.id)[0];
     review.ignore(second.id);

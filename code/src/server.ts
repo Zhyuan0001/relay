@@ -19,6 +19,10 @@ import { ProjectionService, summarizeProjection } from './application/projection
 import { ReviewService } from './application/review-service.ts';
 import { HandoffService } from './application/handoff-service.ts';
 import { TaskSuggestionService } from './application/task-suggestion-service.ts';
+import { ProjectProfileService } from './application/project-profile-service.ts';
+import { WorkspaceFilesService } from './application/workspace-files-service.ts';
+import { sanitizeJson } from './infrastructure/redactor.ts';
+import { CATEGORY_LABELS } from './domain/labels.ts';
 import type { AgentKind, Task } from './domain/types.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -69,6 +73,42 @@ function expandHome(input: string): string {
   return input.startsWith('~/') ? join(process.env.HOME ?? '', input.slice(2)) : input;
 }
 
+function shellQuote(value: string): string {
+  return `'${value.split("'").join("'\\''")}'`;
+}
+
+const LAUNCH_COMMANDS: Partial<Record<AgentKind, string>> = {
+  'claude-code': 'claude',
+  codex: 'codex',
+  qoder: 'qoder .',
+  antigravity: 'antigravity .',
+  opencode: 'opencode',
+  gemini: 'gemini',
+  aider: 'aider',
+  cursor: 'cursor .',
+};
+
+function launchCommandFor(
+  agent: AgentKind,
+  cwd: string,
+  nativeId?: string,
+): { command: string; supported: boolean; note: string; resume: boolean } {
+  const quoted = shellQuote(cwd);
+  if (agent === 'claude-code' && nativeId) {
+    return {
+      command: `cd ${quoted} && claude --resume ${shellQuote(nativeId)}`,
+      supported: true,
+      note: '恢复到该会话（best effort）',
+      resume: true,
+    };
+  }
+  const command = LAUNCH_COMMANDS[agent];
+  if (!command) {
+    return { command: `cd ${quoted}`, supported: false, note: '该 agent 无已知 CLI；已复制工作区路径', resume: false };
+  }
+  return { command: `cd ${quoted} && ${command}`, supported: true, note: '在终端执行；Relay 不自动启动 agent', resume: false };
+}
+
 function errorStatus(error: unknown): number {
   const message = error instanceof Error ? error.message : String(error);
   if (message.includes('RELAY-E004')) return 409;
@@ -87,6 +127,8 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
   const handoffService = new HandoffService(store);
   const taskSuggestionService = new TaskSuggestionService(store);
   const projectionService = new ProjectionService(store);
+  const profileService = new ProjectProfileService();
+  const workspaceFilesService = new WorkspaceFilesService();
   const watchEnabled = options.watch ?? process.env.RELAY_WATCH !== '0';
   const watchers: FSWatcher[] = [];
   let autoTimer: ReturnType<typeof setTimeout> | undefined;
@@ -104,7 +146,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       const handoff = store.findOpenHandoff(ref.workspaceId, ref.agent);
       if (!handoff) continue;
       if (handoff.writtenAt && Date.parse(ref.startedAt) < Date.parse(handoff.writtenAt)) continue;
-      if (handoffService.claim(handoff.id)) {
+      if (handoffService.claim(handoff.id, 'auto')) {
         claimed.push({ handoffId: handoff.id, workspaceId: ref.workspaceId, agent: ref.agent });
       }
     }
@@ -193,6 +235,25 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       const pathname = url.pathname;
       const method = req.method ?? 'GET';
 
+      const host = req.headers.host ?? '';
+      if (!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host)) {
+        res.writeHead(403).end('forbidden host');
+        return;
+      }
+      const origin = req.headers.origin;
+      if (origin) {
+        try {
+          const parsed = new URL(origin);
+          if (!['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) {
+            res.writeHead(403).end('forbidden origin');
+            return;
+          }
+        } catch {
+          res.writeHead(403).end('forbidden origin');
+          return;
+        }
+      }
+
       if (!pathname.startsWith('/api/')) {
         const relative = pathname === '/' ? '/index.html' : pathname;
         const filePath = resolve(join(uiRoot, relative));
@@ -235,6 +296,55 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       }
       if (method === 'GET' && pathname === '/api/workspaces') {
         sendJson(res, 200, store.listWorkspaces());
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/data-info') {
+        sendJson(res, 200, {
+          dbPath: options.dbPath,
+          dataDir: dirname(options.dbPath),
+          backupHint: '<workspace>/.relay/backup',
+        });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/workspaces/delete') {
+        const body = await readJson(req);
+        if (body.confirm !== true) throw new Error('confirm required');
+        const workspaceId = String(body.workspaceId ?? '');
+        if (!store.getWorkspace(workspaceId)) throw new Error('workspace not found');
+        sendJson(res, 200, store.deleteWorkspaceData(workspaceId));
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/export') {
+        const workspaceId = url.searchParams.get('workspaceId') ?? '';
+        const workspace = store.getWorkspace(workspaceId);
+        if (!workspace) throw new Error('workspace not found');
+        const tasks = store.listTasks(workspaceId);
+        const taskIds = new Set(tasks.map((task) => task.id));
+        const payload = sanitizeJson({
+          version: '1.0',
+          exportedAt: new Date().toISOString(),
+          workspace: { name: workspace.name, gitRemote: workspace.gitRemote, rootPath: '<workspace>' },
+          dossier: store.listDossier(workspaceId).map((item) => ({ ...item, versions: review.versions(item.id) })),
+          candidates: store.listAllCandidates(workspaceId),
+          tasks,
+          handoffs: store.listHandoffs().filter((handoff) => taskIds.has(handoff.taskId)),
+          sessions: store.listSessions(workspaceId),
+        }).value;
+        sendJson(res, 200, payload);
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/project-profile') {
+        const workspaceId = url.searchParams.get('workspaceId') ?? '';
+        const workspace = store.getWorkspace(workspaceId);
+        if (!workspace) throw new Error('workspace not found');
+        sendJson(res, 200, profileService.scan(workspace.rootPath, workspace.gitRemote));
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/workspace-files') {
+        const workspaceId = url.searchParams.get('workspaceId') ?? '';
+        const workspace = store.getWorkspace(workspaceId);
+        if (!workspace) throw new Error('workspace not found');
+        sendJson(res, 200, workspaceFilesService.scan(workspace.rootPath));
         return;
       }
       if (method === 'POST' && pathname === '/api/workspaces') {
@@ -297,6 +407,34 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         sendJson(res, 200, review.dossier(workspaceId));
         return;
       }
+      if (method === 'GET' && pathname === '/api/dossier/versions') {
+        const itemId = url.searchParams.get('itemId') ?? '';
+        const item = store.getDossierItem(itemId);
+        if (!item) throw new Error('dossier item not found');
+        sendJson(res, 200, { item, versions: review.versionsWithDiff(itemId) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/dossier/rollback') {
+        const body = await readJson(req);
+        const itemId = String(body.itemId ?? '');
+        const versionNo = Number(body.versionNo ?? 0);
+        if (!store.getDossierItem(itemId)) throw new Error('dossier item not found');
+        if (!Number.isInteger(versionNo) || versionNo < 1) throw new Error('versionNo is required');
+        const item = review.rollback(itemId, versionNo);
+        sendJson(res, 200, { item, versions: review.versionsWithDiff(itemId) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/dossier/manual') {
+        const body = await readJson(req);
+        const workspaceId = String(body.workspaceId ?? '');
+        if (!store.getWorkspace(workspaceId)) throw new Error('workspace not found');
+        const category = String(body.category ?? 'style');
+        if (!Object.hasOwn(CATEGORY_LABELS, category)) throw new Error('invalid category');
+        const statement = String(body.statement ?? '');
+        const scope = body.scope === 'global' ? 'global' : 'project';
+        sendJson(res, 201, review.manual(workspaceId, category as keyof typeof CATEGORY_LABELS, statement, scope));
+        return;
+      }
       if (method === 'GET' && pathname === '/api/session-index') {
         sendJson(res, 200, store.sessionIndex());
         return;
@@ -307,9 +445,80 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         sendJson(res, 200, store.listSessionEvents(sessionId, limit));
         return;
       }
+      if (method === 'GET' && pathname === '/api/evidence') {
+        const workspaceId = url.searchParams.get('workspaceId') ?? '';
+        if (!store.getWorkspace(workspaceId)) throw new Error('workspace not found');
+        const ids = (url.searchParams.get('eventIds') ?? '').split(',').filter(Boolean);
+        sendJson(res, 200, store.getEventsByIds(ids, workspaceId));
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/audit') {
+        const workspaceId = url.searchParams.get('workspaceId') ?? '';
+        if (!store.getWorkspace(workspaceId)) throw new Error('workspace not found');
+        sendJson(res, 200, store.auditForWorkspace(workspaceId));
+        return;
+      }
       if (method === 'GET' && pathname === '/api/sessions') {
         const workspaceId = url.searchParams.get('workspaceId') ?? '';
         sendJson(res, 200, store.listSessions(workspaceId));
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/session-overview') {
+        const workspaceId = url.searchParams.get('workspaceId') ?? '';
+        if (!store.getWorkspace(workspaceId)) throw new Error('workspace not found');
+        const rows = store.sessionOverview(workspaceId);
+        const agents = new Map<
+          AgentKind,
+          {
+            agent: AgentKind;
+            sessions: number;
+            events: number;
+            bytes: number;
+            sources: Array<{ path: string; bytes: number; sessions: number; events: number }>;
+          }
+        >();
+        const seenSources = new Set<string>();
+        let totalBytes = 0;
+        for (const row of rows) {
+          const entry = agents.get(row.agent) ?? { agent: row.agent, sessions: 0, events: 0, bytes: 0, sources: [] };
+          entry.sessions += row.sessions;
+          entry.events += row.events;
+          if (row.sourcePath && !seenSources.has(row.sourcePath)) {
+            seenSources.add(row.sourcePath);
+            let bytes = 0;
+            try {
+              bytes = statSync(row.sourcePath).size;
+            } catch {
+              bytes = 0;
+            }
+            entry.bytes += bytes;
+            totalBytes += bytes;
+            entry.sources.push({ path: row.sourcePath, bytes, sessions: row.sessions, events: row.events });
+          }
+          agents.set(row.agent, entry);
+        }
+        sendJson(res, 200, {
+          agents: [...agents.values()],
+          total: {
+            sessions: rows.reduce((sum, row) => sum + row.sessions, 0),
+            events: rows.reduce((sum, row) => sum + row.events, 0),
+            bytes: totalBytes,
+          },
+        });
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/launch-command') {
+        const workspaceId = url.searchParams.get('workspaceId') ?? '';
+        const agent = (url.searchParams.get('agent') ?? 'unknown') as AgentKind;
+        const sessionId = url.searchParams.get('sessionId') ?? '';
+        const workspace = store.getWorkspace(workspaceId);
+        if (!workspace) throw new Error('workspace not found');
+        const nativeId = sessionId ? sessionId.split(':').slice(2).join(':') : undefined;
+        sendJson(res, 200, {
+          agent,
+          cwd: workspace.rootPath,
+          ...launchCommandFor(agent, workspace.rootPath, nativeId),
+        });
         return;
       }
       if (method === 'GET' && pathname === '/api/events') {
@@ -393,17 +602,109 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         sendJson(res, 200, { ok: true, linked: sessionIds.length });
         return;
       }
+      if (method === 'GET' && pathname === '/api/task-context') {
+        const taskId = url.searchParams.get('taskId') ?? '';
+        const task = store.getTask(taskId);
+        if (!task) throw new Error('task not found');
+        const sessionIds = new Set(store.listTaskSessionIds(taskId));
+        const sessions = store
+          .sessionIndex()
+          .flatMap((entry) => entry.sessions.map((session) => ({ ...session, workspace: entry.workspace })))
+          .filter((session) => sessionIds.has(session.id))
+          .map((session) => ({ ...session, nativeId: session.id.split(':').slice(2).join(':') }));
+        const handoffs = store.listHandoffs(taskId);
+        const agents = new Map<
+          AgentKind,
+          { agent: AgentKind; sessions: number; events: number; failures: number; lastAt: string }
+        >();
+        for (const session of sessions) {
+          const entry =
+            agents.get(session.agent) ?? { agent: session.agent, sessions: 0, events: 0, failures: 0, lastAt: session.startedAt };
+          entry.sessions += 1;
+          entry.events += session.events;
+          entry.failures += session.failures;
+          if (session.startedAt > entry.lastAt) entry.lastAt = session.startedAt;
+          agents.set(session.agent, entry);
+        }
+        sendJson(res, 200, {
+          task,
+          sessions,
+          agents: [...agents.values()],
+          handoffs,
+          lastHandoff: handoffs[handoffs.length - 1],
+        });
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/task-continue') {
+        const taskId = url.searchParams.get('taskId') ?? '';
+        const agent = (url.searchParams.get('agent') ?? 'unknown') as AgentKind;
+        const task = store.getTask(taskId);
+        if (!task) throw new Error('task not found');
+        const workspace = store.getWorkspace(task.workspaceId);
+        if (!workspace) throw new Error('workspace not found for task');
+        const sessionIds = new Set(store.listTaskSessionIds(taskId));
+        const sessions = store
+          .sessionIndex()
+          .flatMap((entry) => entry.sessions.map((session) => ({ ...session, nativeId: session.id.split(':').slice(2).join(':') })))
+          .filter((session) => sessionIds.has(session.id))
+          .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+        const lastSession = sessions[sessions.length - 1];
+        const nativeId = lastSession && lastSession.agent === agent ? lastSession.nativeId : undefined;
+        const brief = handoffService.buildBrief(taskId, agent);
+        sendJson(res, 200, {
+          task,
+          agent,
+          cwd: workspace.rootPath,
+          sessions: sessions.map((session) => ({
+            id: session.id,
+            agent: session.agent,
+            title: session.title,
+            startedAt: session.startedAt,
+            nativeId: session.nativeId,
+          })),
+          lastSession,
+          brief: brief.text,
+          tokens: brief.tokens,
+          ...launchCommandFor(agent, workspace.rootPath, nativeId),
+        });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/handoff/preview') {
+        const body = await readJson(req);
+        const taskId = String(body.taskId ?? '');
+        const targetAgent = String(body.targetAgent ?? 'antigravity') as AgentKind;
+        const brief = body.brief !== undefined ? String(body.brief) : undefined;
+        sendJson(res, 200, handoffService.preview(taskId, targetAgent, brief !== undefined ? { brief } : {}));
+        return;
+      }
       if (method === 'POST' && pathname === '/api/handoff') {
         const body = await readJson(req);
         const taskId = String(body.taskId ?? '');
         const targetAgent = String(body.targetAgent ?? 'antigravity') as AgentKind;
-        const result = handoffService.write(taskId, targetAgent);
+        const brief = body.brief !== undefined ? String(body.brief) : undefined;
+        const result = handoffService.write(taskId, targetAgent, brief !== undefined ? { brief } : {});
         sendJson(res, 200, result);
         return;
       }
       if (method === 'POST' && pathname === '/api/handoff/claim') {
         const body = await readJson(req);
-        sendJson(res, 200, { claimed: handoffService.claim(String(body.handoffId ?? '')) });
+        const handoffId = String(body.handoffId ?? '');
+        const claimed = handoffService.claim(handoffId);
+        sendJson(res, 200, { claimed, handoff: store.getHandoff(handoffId) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/handoff/ack') {
+        const body = await readJson(req);
+        const handoffId = String(body.handoffId ?? '');
+        const acknowledged = handoffService.acknowledge(handoffId);
+        sendJson(res, 200, { acknowledged, handoff: store.getHandoff(handoffId) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/handoff/outcome') {
+        const body = await readJson(req);
+        const handoffId = String(body.handoffId ?? '');
+        const recorded = handoffService.recordOutcome(handoffId, String(body.outcome ?? ''));
+        sendJson(res, 200, { recorded, handoff: store.getHandoff(handoffId) });
         return;
       }
       if (method === 'GET' && pathname === '/api/handoffs') {

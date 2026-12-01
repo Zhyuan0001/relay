@@ -31,8 +31,10 @@
 | 任务板 | 待接手 / 进行中 / 阻塞 / 已完成四列；启发式任务建议；候选确定性去重；交接/认领自动记录 owner |
 | Harness | 目录覆盖 20 个；18 个本地 harness 有适配器（9 具体 + 9 通用）；Cursor 仅 hooks；Devin 云端-only |
 | 界面 | 六视图、工作区分组会话库、会话详情抽屉、亮/暗、1100/900/680 响应式、全局搜索 |
-| 测试 | 25/25 通过（`npm test`） |
+| 测试 | 33/33 通过（`npm test`） |
 | 桌面 | Electron 45 内置 Node 24.22 + `node:sqlite`，不依赖系统 Node；Windows / Linux / macOS 构建由 GitHub Actions 产出 |
+| 文档 | 需求/设计 v1.0（docx/PDF，已按课程要求冻结）；[交付资料索引](docs/delivery/README.md)（审阅、FR 矩阵、课程要求、交付计划） |
+| 课程要求 | 11/20 需求/设计已提交并冻结；1/5 现场演示；1/8 提交需求/设计/测试/代码/人机协作报告（[对照](docs/delivery/05-课程期末要求与合规对照.md)） |
 
 ## 三条功能主线
 
@@ -125,6 +127,13 @@ npm run dist:mac     # macOS x64/arm64 zip
 - [项目章程与范围](01-项目章程与范围.md)
 - [软件需求规约](docs/软件需求规约-接力-v1.0.pdf)（[Word](docs/软件需求规约-接力-v1.0.docx) / [Markdown](docs/requirements.md)）
 - [软件设计模型](docs/软件设计模型-接力-v1.0.pdf)（[Word](docs/软件设计模型-接力-v1.0.docx) / [Markdown](docs/design.md)）
+- [交付资料索引](docs/delivery/README.md)：2026-12-01 现状基线（一致性审阅、FR 状态矩阵、课程要求对照、最终交付计划）
+- [课程期末要求与合规对照](docs/delivery/05-课程期末要求与合规对照.md)：OC 作业页要点、文档冻结、1/5 演示、1/8 五件套
+- [竞品与趋势研究](docs/delivery/08-竞品与趋势研究-2026-12.md)：2026 Agent/Harness 生态、可抄清单、Relay 定位与升级映射
+- [实现补充说明-技术选型](docs/实现补充说明-技术选型-v1.0.md)：不修改冻结文档，说明技术选型与设计对应
+- [实现变更记录](docs/实现变更记录.md)：冻结后的技术栈/实现/细节升级时间线
+- [软件测试文档（基线草案）](docs/test.md) / [人机协作开发经验报告（草案）](docs/collaboration.md)
+- [演示脚本-5分钟](docs/delivery/07-演示脚本-5分钟.md)
 - [演进路线](ROADMAP.md)
 
 ## 借鉴与许可

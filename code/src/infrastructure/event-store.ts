@@ -2,7 +2,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import type {
   Candidate,
+  CandidateCategory,
   CandidateDraft,
+  CandidateSignal,
   CandidateStatus,
   DossierItem,
   DossierVersion,
@@ -10,6 +12,7 @@ import type {
   HandoffState,
   ParsedSession,
   RawEvent,
+  Scope,
   SearchHit,
   Stats,
   Task,
@@ -18,6 +21,20 @@ import type {
 } from '../domain/types.ts';
 
 const NOW = () => new Date().toISOString();
+
+const SIGNAL_RANK: Record<CandidateSignal, number> = {
+  rule: 0,
+  behavior: 1,
+  project: 2,
+  manual: 3,
+  explicit: 4,
+};
+
+function strongerSignal(left?: CandidateSignal, right?: CandidateSignal): CandidateSignal {
+  const a = left ?? 'rule';
+  const b = right ?? 'rule';
+  return SIGNAL_RANK[b] > SIGNAL_RANK[a] ? b : a;
+}
 
 const SCHEMA = `
 PRAGMA foreign_keys = ON;
@@ -72,6 +89,7 @@ CREATE TABLE IF NOT EXISTS candidates (
   confidence REAL NOT NULL,
   status TEXT NOT NULL,
   scope TEXT NOT NULL,
+  signal TEXT NOT NULL DEFAULT 'rule',
   evidence_ids_json TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -121,10 +139,16 @@ CREATE TABLE IF NOT EXISTS handoffs (
   id TEXT PRIMARY KEY,
   task_id TEXT NOT NULL,
   target_agent TEXT NOT NULL,
+  source_agent TEXT,
   state TEXT NOT NULL,
   brief TEXT NOT NULL,
   written_at TEXT,
   claimed_at TEXT,
+  claim_origin TEXT,
+  acknowledged_at TEXT,
+  outcome TEXT,
+  outcome_at TEXT,
+  files_json TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -178,6 +202,30 @@ export class EventStore {
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec(SCHEMA);
+    this.ensureHandoffColumns();
+    this.ensureCandidateColumns();
+  }
+
+  private ensureCandidateColumns(): void {
+    const columns = this.db.prepare('PRAGMA table_info(candidates)').all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === 'signal')) {
+      this.db.exec("ALTER TABLE candidates ADD COLUMN signal TEXT NOT NULL DEFAULT 'rule'");
+    }
+  }
+
+  private ensureHandoffColumns(): void {
+    const columns = this.db.prepare('PRAGMA table_info(handoffs)').all() as Array<{ name: string }>;
+    const names = new Set(columns.map((column) => column.name));
+    for (const [name, type] of [
+      ['acknowledged_at', 'TEXT'],
+      ['outcome', 'TEXT'],
+      ['outcome_at', 'TEXT'],
+      ['source_agent', 'TEXT'],
+      ['claim_origin', 'TEXT'],
+      ['files_json', 'TEXT'],
+    ] as const) {
+      if (!names.has(name)) this.db.exec(`ALTER TABLE handoffs ADD COLUMN ${name} ${type}`);
+    }
   }
 
   close(): void {
@@ -235,6 +283,66 @@ export class EventStore {
     return (this.db.prepare('SELECT * FROM workspaces ORDER BY created_at').all() as Record<string, unknown>[]).map(
       (row) => this.mapWorkspace(row),
     );
+  }
+
+  deleteWorkspaceData(workspaceId: string): {
+    deleted: boolean;
+    sessions: number;
+    events: number;
+    candidates: number;
+    dossierItems: number;
+    tasks: number;
+  } {
+    return this.transaction(() => {
+      const workspace = this.getWorkspace(workspaceId);
+      if (!workspace) return { deleted: false, sessions: 0, events: 0, candidates: 0, dossierItems: 0, tasks: 0 };
+      const scalar = (sql: string): number => {
+        const row = this.db.prepare(sql).get(workspaceId) as { value: number } | undefined;
+        return Number(row?.value ?? 0);
+      };
+      const counts = {
+        deleted: true,
+        sessions: scalar('SELECT COUNT(*) AS value FROM sessions WHERE workspace_id = ?'),
+        events: scalar(
+          'SELECT COUNT(*) AS value FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.workspace_id = ?',
+        ),
+        candidates: scalar('SELECT COUNT(*) AS value FROM candidates WHERE workspace_id = ?'),
+        dossierItems: scalar('SELECT COUNT(*) AS value FROM dossier_items WHERE workspace_id = ?'),
+        tasks: scalar('SELECT COUNT(*) AS value FROM tasks WHERE workspace_id = ?'),
+      };
+      const sourcePaths = (
+        this.db.prepare('SELECT DISTINCT source_path FROM sessions WHERE workspace_id = ?').all(workspaceId) as Array<{
+          source_path: string | null;
+        }>
+      )
+        .map((row) => row.source_path)
+        .filter((path): path is string => Boolean(path));
+
+      this.db
+        .prepare(
+          `DELETE FROM audit_log WHERE target = ?
+           OR target IN (SELECT id FROM candidates WHERE workspace_id = ?)
+           OR target IN (SELECT id FROM dossier_items WHERE workspace_id = ?)
+           OR target IN (SELECT id FROM tasks WHERE workspace_id = ?)
+           OR target IN (SELECT h.id FROM handoffs h JOIN tasks t ON t.id = h.task_id WHERE t.workspace_id = ?)`,
+        )
+        .run(workspaceId, workspaceId, workspaceId, workspaceId, workspaceId);
+      this.db.prepare('DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE workspace_id = ?)').run(workspaceId);
+      this.db.prepare('DELETE FROM task_sessions WHERE task_id IN (SELECT id FROM tasks WHERE workspace_id = ?)').run(workspaceId);
+      this.db.prepare('DELETE FROM handoffs WHERE task_id IN (SELECT id FROM tasks WHERE workspace_id = ?)').run(workspaceId);
+      this.db
+        .prepare('DELETE FROM dossier_versions WHERE item_id IN (SELECT id FROM dossier_items WHERE workspace_id = ?)')
+        .run(workspaceId);
+      this.db.prepare('DELETE FROM dossier_items WHERE workspace_id = ?').run(workspaceId);
+      this.db.prepare('DELETE FROM candidates WHERE workspace_id = ?').run(workspaceId);
+      this.db.prepare('DELETE FROM tasks WHERE workspace_id = ?').run(workspaceId);
+      this.db.prepare('DELETE FROM sessions WHERE workspace_id = ?').run(workspaceId);
+      this.db.prepare('DELETE FROM source_cursors WHERE workspace_id = ?').run(workspaceId);
+      const deleteParseError = this.db.prepare('DELETE FROM parse_errors WHERE source_path = ?');
+      for (const sourcePath of sourcePaths) deleteParseError.run(sourcePath);
+      this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(workspaceId);
+      return counts;
+    });
   }
 
   private mapWorkspace(row: Record<string, unknown>): Workspace {
@@ -351,6 +459,27 @@ export class EventStore {
     }));
   }
 
+  sessionOverview(
+    workspaceId: string,
+  ): Array<{ agent: AgentKind; sourcePath?: string; sessions: number; events: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT s.agent AS agent, s.source_path AS source_path,
+                COUNT(DISTINCT s.id) AS sessions, COUNT(e.id) AS events
+         FROM sessions s LEFT JOIN events e ON e.session_id = s.id
+         WHERE s.workspace_id = ?
+         GROUP BY s.agent, s.source_path
+         ORDER BY s.agent, s.source_path`,
+      )
+      .all(workspaceId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      agent: row.agent as AgentKind,
+      sourcePath: (row.source_path as string | null) ?? undefined,
+      sessions: Number(row.sessions ?? 0),
+      events: Number(row.events ?? 0),
+    }));
+  }
+
   getSourceCursor(workspaceId: string, sourcePath: string): { size: number; mtimeMs: number } | undefined {
     const row = this.db
       .prepare('SELECT size, mtime_ms FROM source_cursors WHERE workspace_id = ? AND source_path = ?')
@@ -403,6 +532,13 @@ export class EventStore {
     return row ? this.mapCandidate(row) : undefined;
   }
 
+  listAllCandidates(workspaceId: string): Candidate[] {
+    const rows = this.db
+      .prepare('SELECT * FROM candidates WHERE workspace_id = ? ORDER BY confidence DESC, created_at')
+      .all(workspaceId) as Record<string, unknown>[];
+    return rows.map((row) => this.mapCandidate(row));
+  }
+
   private mapCandidate(row: Record<string, unknown>): Candidate {
     return {
       id: row.id as string,
@@ -412,6 +548,7 @@ export class EventStore {
       confidence: Number(row.confidence),
       status: row.status as CandidateStatus,
       scope: row.scope as Candidate['scope'],
+      signal: (row.signal as CandidateSignal | null) ?? 'rule',
       evidenceEventIds: parseJson<string[]>(row.evidence_ids_json as string, []),
       createdAt: row.created_at as string,
       updatedAt: row.updated_at as string,
@@ -428,12 +565,13 @@ export class EventStore {
           ...parseJson<string[]>(existing.evidence_ids_json as string, []),
           ...draft.evidenceEventIds,
         ]);
+        const signal = strongerSignal((existing.signal as CandidateSignal | null) ?? 'rule', draft.signal);
         this.db
           .prepare(
-            `UPDATE candidates SET confidence = MAX(confidence, ?), evidence_ids_json = ?, updated_at = ?
+            `UPDATE candidates SET confidence = MAX(confidence, ?), evidence_ids_json = ?, signal = ?, updated_at = ?
              WHERE id = ?`,
           )
-          .run(draft.confidence, JSON.stringify([...evidence]), NOW(), existing.id as string);
+          .run(draft.confidence, JSON.stringify([...evidence]), signal, NOW(), existing.id as string);
         return this.getCandidate(existing.id as string)!;
       }
       const id = randomUUID();
@@ -441,8 +579,8 @@ export class EventStore {
       this.db
         .prepare(
           `INSERT INTO candidates
-           (id, workspace_id, category, statement, confidence, status, scope, evidence_ids_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+           (id, workspace_id, category, statement, confidence, status, scope, signal, evidence_ids_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -451,6 +589,7 @@ export class EventStore {
           draft.statement,
           draft.confidence,
           draft.scope,
+          draft.signal ?? 'rule',
           JSON.stringify(draft.evidenceEventIds),
           at,
           at,
@@ -526,6 +665,36 @@ export class EventStore {
     return row ? this.mapDossierItem(row) : undefined;
   }
 
+  createManualDossierItem(input: {
+    workspaceId: string;
+    category: CandidateCategory;
+    statement: string;
+    scope?: Scope;
+  }): { item: DossierItem; version: DossierVersion } {
+    return this.transaction(() => {
+      const id = randomUUID();
+      const versionId = randomUUID();
+      const at = NOW();
+      const statement = input.statement.trim();
+      const scope = input.scope ?? 'project';
+      this.db
+        .prepare(
+          `INSERT INTO dossier_items
+           (id, workspace_id, category, statement, scope, status, current_version, created_at)
+           VALUES (?, ?, ?, ?, ?, 'active', 1, ?)`,
+        )
+        .run(id, input.workspaceId, input.category, statement, scope, at);
+      this.db
+        .prepare(
+          `INSERT INTO dossier_versions (id, item_id, version_no, content, diff_summary, created_at)
+           VALUES (?, ?, 1, ?, '人工录入', ?)`,
+        )
+        .run(versionId, id, statement, at);
+      this.audit('reviewer', 'dossier.manual', id, JSON.stringify({ category: input.category, scope }));
+      return { item: this.getDossierItem(id)!, version: this.getDossierVersion(versionId)! };
+    });
+  }
+
   private mapDossierItem(row: Record<string, unknown>): DossierItem {
     return {
       id: row.id as string,
@@ -578,10 +747,27 @@ export class EventStore {
         .prepare('SELECT * FROM dossier_versions WHERE item_id = ? AND version_no = ?')
         .get(itemId, versionNo) as Record<string, unknown> | undefined;
       if (!version) throw new Error(`version not found: ${itemId} v${versionNo}`);
+      const maxRow = this.db
+        .prepare('SELECT COALESCE(MAX(version_no), 0) AS max_version FROM dossier_versions WHERE item_id = ?')
+        .get(itemId) as { max_version: number };
+      const nextVersionNo = Number(maxRow.max_version) + 1;
+      const versionId = randomUUID();
+      const at = NOW();
+      this.db
+        .prepare(
+          `INSERT INTO dossier_versions (id, item_id, version_no, content, diff_summary, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(versionId, itemId, nextVersionNo, version.content as string, `回滚到 v${versionNo}`, at);
       this.db
         .prepare('UPDATE dossier_items SET statement = ?, current_version = ? WHERE id = ?')
-        .run(version.content as string, versionNo, itemId);
-      this.audit('reviewer', 'dossier.rollback', itemId, JSON.stringify({ versionNo }));
+        .run(version.content as string, nextVersionNo, itemId);
+      this.audit(
+        'reviewer',
+        'dossier.rollback',
+        itemId,
+        JSON.stringify({ fromVersionNo: versionNo, newVersionNo: nextVersionNo }),
+      );
       return this.getDossierItem(itemId)!;
     });
   }
@@ -685,7 +871,24 @@ export class EventStore {
     ).map((row) => row.session_id);
   }
 
-  createHandoff(input: { taskId: string; targetAgent: AgentKind; brief: string; state?: HandoffState }): Handoff {
+  taskSourceAgent(taskId: string): AgentKind | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT s.agent AS agent FROM task_sessions ts JOIN sessions s ON s.id = ts.session_id
+         WHERE ts.task_id = ? ORDER BY s.started_at DESC LIMIT 1`,
+      )
+      .get(taskId) as { agent: AgentKind } | undefined;
+    return row?.agent;
+  }
+
+  createHandoff(input: {
+    taskId: string;
+    targetAgent: AgentKind;
+    sourceAgent?: AgentKind;
+    brief: string;
+    files?: Handoff['files'];
+    state?: HandoffState;
+  }): Handoff {
     const id = randomUUID();
     const at = NOW();
     this.db
@@ -694,15 +897,17 @@ export class EventStore {
     this.db
       .prepare(
         `INSERT INTO handoffs
-         (id, task_id, target_agent, state, brief, written_at, claimed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+         (id, task_id, target_agent, source_agent, state, brief, files_json, written_at, claimed_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       )
       .run(
         id,
         input.taskId,
         input.targetAgent,
+        input.sourceAgent ?? null,
         input.state ?? 'Draft',
         input.brief,
+        input.files ? JSON.stringify(input.files) : null,
         input.state === 'Written' ? at : null,
         at,
         at,
@@ -719,11 +924,17 @@ export class EventStore {
     return {
       id: row.id as string,
       taskId: row.task_id as string,
+      sourceAgent: (row.source_agent as AgentKind | null) ?? undefined,
       targetAgent: row.target_agent as AgentKind,
       state: row.state as HandoffState,
       brief: row.brief as string,
       writtenAt: (row.written_at as string | null) ?? undefined,
       claimedAt: (row.claimed_at as string | null) ?? undefined,
+      claimOrigin: (row.claim_origin as Handoff['claimOrigin'] | null) ?? undefined,
+      files: row.files_json ? parseJson<Handoff['files']>(row.files_json as string, []) : undefined,
+      acknowledgedAt: (row.acknowledged_at as string | null) ?? undefined,
+      outcome: (row.outcome as string | null) ?? undefined,
+      outcomeAt: (row.outcome_at as string | null) ?? undefined,
       createdAt: row.created_at as string,
       updatedAt: row.updated_at as string,
     };
@@ -747,17 +958,54 @@ export class EventStore {
     return row ? this.mapHandoff(row) : undefined;
   }
 
-  claimHandoff(id: string): boolean {
+  lastClaimedAgent(taskId: string): AgentKind | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT target_agent AS agent FROM handoffs
+         WHERE task_id = ? AND state IN ('Claimed', 'Acknowledged', 'Outcome')
+         ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .get(taskId) as { agent: AgentKind } | undefined;
+    return row?.agent;
+  }
+
+  claimHandoff(id: string, origin: 'auto' | 'manual' = 'manual'): boolean {
     const result = this.db
       .prepare(
         `UPDATE handoffs
-         SET state = 'Claimed', claimed_at = ?, updated_at = ?
+         SET state = 'Claimed', claimed_at = ?, claim_origin = ?, updated_at = ?
          WHERE id = ? AND state = 'Written'`,
       )
-      .run(NOW(), NOW(), id);
+      .run(NOW(), origin, NOW(), id);
     const claimed = Number(result.changes ?? 0) > 0;
-    if (claimed) this.audit('agent', 'handoff.claimed', id);
+    if (claimed) this.audit(origin === 'auto' ? 'system' : 'agent', 'handoff.claimed', id, origin);
     return claimed;
+  }
+
+  acknowledgeHandoff(id: string): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE handoffs
+         SET state = 'Acknowledged', acknowledged_at = ?, updated_at = ?
+         WHERE id = ? AND state = 'Claimed'`,
+      )
+      .run(NOW(), NOW(), id);
+    const acknowledged = Number(result.changes ?? 0) > 0;
+    if (acknowledged) this.audit('agent', 'handoff.acknowledged', id);
+    return acknowledged;
+  }
+
+  recordHandoffOutcome(id: string, outcome: string): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE handoffs
+         SET state = 'Outcome', outcome = ?, outcome_at = ?, updated_at = ?
+         WHERE id = ? AND state = 'Acknowledged'`,
+      )
+      .run(outcome, NOW(), NOW(), id);
+    const recorded = Number(result.changes ?? 0) > 0;
+    if (recorded) this.audit('agent', 'handoff.outcome', id, outcome);
+    return recorded;
   }
 
   listHandoffs(taskId?: string): Handoff[] {
@@ -845,13 +1093,14 @@ export class EventStore {
       startedAt: string;
       endedAt?: string;
       originKind?: string;
+      sourcePath?: string;
       events: number;
       failures: number;
     }>;
   }> {
     const rows = this.db
       .prepare(
-        `SELECT s.id, s.workspace_id, s.agent, s.title, s.started_at, s.ended_at, s.origin_kind,
+        `SELECT s.id, s.workspace_id, s.agent, s.title, s.started_at, s.ended_at, s.origin_kind, s.source_path,
                 COUNT(e.id) AS event_count,
                 COALESCE(SUM(CASE WHEN e.type = 'tool_result' AND e.success = 0 THEN 1 ELSE 0 END), 0) AS failures
          FROM sessions s
@@ -875,6 +1124,7 @@ export class EventStore {
         startedAt: row.started_at as string,
         endedAt: (row.ended_at as string | null) ?? undefined,
         originKind: (row.origin_kind as string | null) ?? undefined,
+        sourcePath: (row.source_path as string | null) ?? undefined,
         events: Number(row.event_count ?? 0),
         failures: Number(row.failures ?? 0),
       })),
@@ -885,6 +1135,21 @@ export class EventStore {
     const rows = this.db
       .prepare('SELECT * FROM events WHERE session_id = ? ORDER BY occurred_at, rowid LIMIT ?')
       .all(sessionId, limit) as EventRow[];
+    return rows.map((row) => this.mapEvent(row));
+  }
+
+  getEventsByIds(ids: string[], workspaceId?: string): RawEvent[] {
+    const unique = [...new Set(ids.filter(Boolean))].slice(0, 50);
+    if (!unique.length) return [];
+    const placeholders = unique.map(() => '?').join(',');
+    const rows = workspaceId
+      ? (this.db
+          .prepare(
+            `SELECT e.* FROM events e JOIN sessions s ON s.id = e.session_id
+             WHERE s.workspace_id = ? AND e.id IN (${placeholders})`,
+          )
+          .all(workspaceId, ...unique) as EventRow[])
+      : (this.db.prepare(`SELECT * FROM events WHERE id IN (${placeholders})`).all(...unique) as EventRow[]);
     return rows.map((row) => this.mapEvent(row));
   }
 
@@ -949,6 +1214,38 @@ export class EventStore {
     return (
       this.db.prepare('SELECT * FROM audit_log ORDER BY created_at').all() as Array<Record<string, unknown>>
     ).map((row) => ({
+      actor: row.actor as string,
+      action: row.action as string,
+      target: row.target as string,
+      detail: (row.detail as string | null) ?? undefined,
+      createdAt: row.created_at as string,
+    }));
+  }
+
+  auditForWorkspace(workspaceId: string): Array<{
+    id: string;
+    actor: string;
+    action: string;
+    target: string;
+    detail?: string;
+    createdAt: string;
+  }> {
+    const ids = new Set<string>();
+    const collect = (sql: string): void => {
+      for (const row of this.db.prepare(sql).all(workspaceId) as Array<{ id: string }>) ids.add(row.id);
+    };
+    collect('SELECT id FROM candidates WHERE workspace_id = ?');
+    collect('SELECT id FROM dossier_items WHERE workspace_id = ?');
+    collect('SELECT id FROM tasks WHERE workspace_id = ?');
+    collect('SELECT h.id AS id FROM handoffs h JOIN tasks t ON t.id = h.task_id WHERE t.workspace_id = ?');
+    if (!ids.size) return [];
+    const list = [...ids];
+    const placeholders = list.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(`SELECT * FROM audit_log WHERE target IN (${placeholders}) ORDER BY created_at DESC LIMIT 200`)
+      .all(...list) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: row.id as string,
       actor: row.actor as string,
       action: row.action as string,
       target: row.target as string,

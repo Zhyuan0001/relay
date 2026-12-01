@@ -37,6 +37,7 @@
     },
     "files": [
       "desktop/main.cjs",
+      "desktop/preload.cjs",
       "src/ui/**/*",
       "build/icon.png",
       "package.json"

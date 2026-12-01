@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -63,6 +63,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: false,
       backgroundThrottling: false,
+      preload: path.join(__dirname, 'preload.cjs'),
     },
   });
   const url = `http://127.0.0.1:${embedded ? embedded.server.address().port : port}/`;
@@ -116,6 +117,11 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  ipcMain.handle('relay:open-path', async (_event, target) => {
+    if (typeof target !== 'string' || !target) return 'invalid path';
+    const error = await shell.openPath(target);
+    return error || 'ok';
+  });
   app.setAppUserModelId('com.zhyuan.relay');
   app.on('second-instance', () => {
     if (mainWindow) {

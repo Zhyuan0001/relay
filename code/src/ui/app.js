@@ -105,6 +105,9 @@ const state = {
   events: [],
   brief: null,
   handoff: null,
+  handoffPreview: null,
+  taskContext: null,
+  continuePlan: null,
   selectedTaskId: null,
   selectedAgent: 'antigravity',
   catalog: [],
@@ -116,6 +119,16 @@ const state = {
   sessionIndex: [],
   sessionFilter: 'all',
   projectionPlans: [],
+  sessionOverview: null,
+  dossierVersions: null,
+  dossierItemId: null,
+  dossierItemStatement: '',
+  evidenceEvents: null,
+  evidenceTitle: '',
+  projectProfile: null,
+  auditEntries: [],
+  workspaceFiles: null,
+  dataInfo: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -198,21 +211,33 @@ async function refresh() {
     state.taskSuggestions = [];
     state.events = [];
     state.sessionIndex = [];
+    state.sessionOverview = null;
+    state.dossierVersions = null;
+    state.evidenceEvents = null;
+    state.projectProfile = null;
+    state.auditEntries = [];
+    state.workspaceFiles = null;
     state.brief = null;
+    state.dataInfo = await api('/api/data-info');
     render();
     return;
   }
   const id = encodeURIComponent(state.workspaceId);
-  const [stats, sessions, inbox, dossier, tasks, events, sessionIndex, catalog] = await Promise.all([
-    api(`/api/stats?workspaceId=${id}`),
-    api(`/api/sessions?workspaceId=${id}`),
-    api(`/api/inbox?workspaceId=${id}`),
-    api(`/api/dossier?workspaceId=${id}`),
-    api(`/api/tasks?workspaceId=${id}`),
-    api(`/api/events?workspaceId=${id}&limit=300`),
-    api('/api/session-index'),
-    api('/api/catalog'),
-  ]);
+  const [stats, sessions, inbox, dossier, tasks, events, sessionIndex, catalog, sessionOverview, projectProfile, auditEntries, dataInfo] =
+    await Promise.all([
+      api(`/api/stats?workspaceId=${id}`),
+      api(`/api/sessions?workspaceId=${id}`),
+      api(`/api/inbox?workspaceId=${id}`),
+      api(`/api/dossier?workspaceId=${id}`),
+      api(`/api/tasks?workspaceId=${id}`),
+      api(`/api/events?workspaceId=${id}&limit=300`),
+      api('/api/session-index'),
+      api('/api/catalog'),
+      api(`/api/session-overview?workspaceId=${id}`),
+      api(`/api/project-profile?workspaceId=${id}`),
+      api(`/api/audit?workspaceId=${id}`),
+      api('/api/data-info'),
+    ]);
   state.stats = stats;
   state.sessions = sessions;
   state.inbox = inbox;
@@ -221,6 +246,10 @@ async function refresh() {
   state.events = events;
   state.sessionIndex = sessionIndex;
   state.catalog = catalog;
+  state.sessionOverview = sessionOverview;
+  state.projectProfile = projectProfile;
+  state.auditEntries = auditEntries;
+  state.dataInfo = dataInfo;
   if (!state.tasks.some((task) => task.id === state.selectedTaskId)) state.selectedTaskId = state.tasks[0]?.id ?? null;
   $('#inbox-count').textContent = inbox.length ? String(inbox.length) : '';
   render();
@@ -291,12 +320,97 @@ function renderOverview() {
       </div>
       ${importCard()}
     </div>
+    ${dataManagementCard()}
   `;
 }
 
 function agentSummary(byAgent = {}) {
   const entries = Object.entries(byAgent);
   return entries.length ? entries.map(([agent, count]) => `${agentLabel(agent)} ${count}`).join(' · ') : '尚未导入';
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes ?? 0);
+  if (!value) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return `${size >= 10 || unit === 0 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`;
+}
+
+function sessionOverviewCard() {
+  const overview = state.sessionOverview;
+  if (!overview) return '';
+  const rows = (overview.agents ?? [])
+    .map(
+      (entry) => `<tr>
+        <td><b>${esc(agentLabel(entry.agent))}</b></td>
+        <td>${entry.sessions}</td>
+        <td>${entry.events}</td>
+        <td>${formatBytes(entry.bytes)}</td>
+        <td><button class="btn small" data-action="copy-launch" data-agent="${esc(entry.agent)}">复制启动命令</button></td>
+      </tr>`,
+    )
+    .join('');
+  return `<div class="card session-manager">
+    <div class="list-head">
+      <div><h2>会话管理</h2><p class="hint">只读统计；不删除源日志。启动命令为 best effort，复制到终端执行。</p></div>
+      <span class="hint">共 ${overview.total?.sessions ?? 0} 会话 · ${formatBytes(overview.total?.bytes)}</span>
+    </div>
+    <div class="matrix-wrap"><table class="matrix">
+      <thead><tr><th>Agent</th><th>会话</th><th>事件</th><th>源大小</th><th>操作</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="5">暂无会话</td></tr>'}</tbody>
+    </table></div>
+  </div>`;
+}
+
+function dataManagementCard() {
+  const info = state.dataInfo;
+  const workspace = currentWorkspace();
+  return `<div class="card" style="margin-top:14px">
+    <h2>数据与隐私</h2>
+    <p class="hint">本地 SQLite；原始日志不复制、不删除；导出默认脱敏。</p>
+    <div class="profile-grid">
+      <div><b>数据库</b><p class="mono">${esc(info?.dbPath ?? '—')}</p></div>
+      <div><b>数据目录</b><p class="mono">${esc(info?.dataDir ?? '—')}</p></div>
+      <div><b>备份</b><p class="mono">${esc(info?.backupHint ?? '—')}</p></div>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button class="btn small" data-action="copy-data-dir" ${info ? '' : 'disabled'}>复制数据目录</button>
+      <button class="btn small" data-action="open-data-dir" ${info ? '' : 'disabled'}>打开数据目录</button>
+      <button class="btn small" data-action="open-workspace-dir" ${workspace ? '' : 'disabled'}>打开工作区</button>
+      <button class="btn small" data-action="export-dossier" ${workspace ? '' : 'disabled'}>导出脱敏档案 JSON</button>
+      <button class="btn small dark" data-action="delete-workspace" ${workspace ? '' : 'disabled'}>删除当前工作区数据</button>
+    </div>
+  </div>`;
+}
+
+async function openPath(target) {
+  if (!target) return;
+  if (window.relayShell?.openPath) {
+    const result = await window.relayShell.openPath(target);
+    if (result && result !== 'ok') toast(String(result), 'error');
+    else toast('已打开');
+    return;
+  }
+  await copyText(target, '浏览器模式无法打开目录，路径已复制');
+}
+
+async function exportDossier() {
+  if (!state.workspaceId) return;
+  const data = await api(`/api/export?workspaceId=${encodeURIComponent(state.workspaceId)}`);
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `relay-export-${new Date().toISOString().slice(0, 10)}.json`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+  toast('已导出脱敏档案 JSON');
 }
 
 function importCard() {
@@ -351,9 +465,10 @@ function renderInbox() {
         )}">
           <div>
             <div class="row"><span class="chip ${candidate.category}">${esc(categoryLabel(candidate.category))}</span>
-              <span class="chip pending">${esc(candidate.status)}</span></div>
+              <span class="chip pending">${esc(candidate.status)}</span>
+              ${candidate.signal === 'behavior' ? '<span class="chip banned" title="弱信号：跨会话重复、至少两会话未检出纠偏；不代表已确认">弱信号</span>' : candidate.signal === 'explicit' ? '<span class="chip command">显式</span>' : ''}</div>
             <div class="statement">${esc(candidate.statement)}</div>
-            <div class="meta"><span>证据 ${candidate.evidenceEventIds.length} 条</span>
+            <div class="meta"><button class="btn small ghost" data-action="show-evidence" data-ids="${esc(candidate.evidenceEventIds.join(','))}" data-title="${esc(candidate.statement)}">证据 ${candidate.evidenceEventIds.length} 条</button>
               <span class="conf"><i style="width:${Math.round(candidate.confidence * 100)}%"></i></span>
               <span>置信度 ${(candidate.confidence * 100).toFixed(0)}%</span></div>
           </div>
@@ -366,7 +481,33 @@ function renderInbox() {
         )
         .join('')}
     </div>
-  </div>`;
+  </div>
+  ${evidenceCard()}`;
+}
+
+function evidenceCard() {
+  if (!state.evidenceEvents) return '';
+  const events = state.evidenceEvents
+    .map(
+      (event) => `<div class="evidence-row">
+        <div class="row"><span class="chip ${event.type === 'correction' ? 'banned' : 'pending'}">${esc(
+          EVENT_LABELS[event.type] ?? event.type,
+        )}</span><span class="hint">${esc(event.provenance?.agent ?? '')} · ${fmtTime(event.occurredAt)}</span></div>
+        <div class="mono evidence-source">${esc(event.provenance?.sourcePath ?? '')}:${event.provenance?.lineNo ?? 0}</div>
+        <pre>${esc(
+          event.type === 'tool_call'
+            ? JSON.stringify(event.input ?? {}, null, 2)
+            : event.type === 'tool_result'
+              ? event.output ?? ''
+              : event.text ?? event.output ?? '',
+        )}</pre>
+      </div>`,
+    )
+    .join('');
+  return `<div class="card"><div class="list-head">
+    <div><h2>证据回放</h2><p class="hint">${esc(state.evidenceTitle)}</p></div>
+    <button class="btn small" data-action="close-evidence">关闭</button>
+  </div>${events || '<div class="empty">没有找到对应事件（可能来自已删除的源）</div>'}</div>`;
 }
 
 function eventBody(event) {
@@ -389,7 +530,7 @@ function renderTimeline() {
   }
   const active = entries.find((entry) => entry.workspace.id === state.workspaceId) ?? entries[0];
   const total = entries.reduce((sum, entry) => sum + entry.sessions.length, 0);
-  $('#view-timeline').innerHTML = `<div class="card">
+  $('#view-timeline').innerHTML = `${sessionOverviewCard()}<div class="card">
     <div class="list-head"><h2>会话库 · ${entries.length} 个工作区</h2><span class="hint">共 ${total} 个会话，点击进入回合详情</span></div>
     <div class="workspace-grid">${entries
       .map(
@@ -533,6 +674,7 @@ function renderDrawer() {
       <div class="drawer-actions">
         <button class="btn small" data-action="copy-session">复制会话 ID</button>
         <button class="btn small" data-action="copy-workspace">复制工作区</button>
+        <button class="btn small" data-action="copy-launch" data-agent="${esc(session.agent)}" data-session="${esc(session.id)}">复制启动/恢复命令</button>
         <button class="btn small" data-action="close-drawer">关闭</button>
       </div>
     </div>
@@ -566,9 +708,88 @@ function renderDrawer() {
   </div>`;
 }
 
+function projectProfileCard() {
+  const profile = state.projectProfile;
+  if (!profile) return '';
+  const scripts = profile.scripts
+    .map((script) => `<span class="chip pending">${esc(script.name)}: ${esc(script.command)}</span>`)
+    .join(' ');
+  const frameworks = profile.frameworks.map((name) => `<span class="chip style">${esc(name)}</span>`).join(' ');
+  const directories = profile.directories.map((name) => `<span class="chip">${esc(name)}/</span>`).join(' ');
+  return `<div class="card">
+    <div class="list-head">
+      <div><h2>项目画像</h2><p class="hint">只读扫描工作区物证；不读取凭据，不修改文件。</p></div>
+      <span class="hint mono">${esc(profile.rootPath)}</span>
+    </div>
+    <div class="profile-grid">
+      <div><b>包管理器</b><p>${esc(profile.packageManager ?? '未识别')}</p></div>
+      <div><b>项目名</b><p>${esc(profile.packageName ?? '—')}</p></div>
+      <div><b>Git</b><p class="mono">${esc(profile.gitRemote ?? '—')}</p></div>
+    </div>
+    <div class="profile-section"><b>脚本</b><div class="row">${scripts || '<span class="hint">无 package.json scripts</span>'}</div></div>
+    <div class="profile-section"><b>框架 / 依赖</b><div class="row">${frameworks || '<span class="hint">未识别</span>'}</div></div>
+    <div class="profile-section"><b>目录</b><div class="row">${directories || '<span class="hint">未识别</span>'}</div></div>
+    <div class="profile-section"><b>CI / 规则文件 / 文档</b><div class="row">${esc(
+      [profile.ci.join(', '), profile.ruleFiles.join(', '), profile.docs.join(', ')].filter(Boolean).join(' · ') || '—',
+    )}</div></div>
+  </div>`;
+}
+
+function manualDossierCard() {
+  return `<div class="card">
+    <h2>手动添加档案</h2>
+    <p class="hint">用于默许习惯、隐性经验；人工录入会记入审计。</p>
+    <div class="field"><label>类别</label><select id="manual-category">${Object.entries(CATEGORY_LABELS)
+      .map(([key, label]) => `<option value="${key}">${esc(label)}</option>`)
+      .join('')}</select></div>
+    <div class="field"><label>陈述</label><input id="manual-statement" placeholder="例如：文档统一放 docs/，脚本放 scripts/" /></div>
+    <div class="field"><label>作用域</label><select id="manual-scope"><option value="project">项目</option><option value="global">全局</option></select></div>
+    <button class="btn primary" data-action="add-manual-dossier">添加到档案</button>
+  </div>`;
+}
+
+function auditTimelineCard() {
+  const entries = state.auditEntries ?? [];
+  if (!entries.length) return '';
+  return `<div class="card">
+    <div class="list-head"><div><h2>审计时间线</h2><p class="hint">候选采纳、档案版本、交接状态；最近 ${Math.min(entries.length, 50)} 条。</p></div></div>
+    <div class="audit-list">${entries
+      .slice(0, 50)
+      .map(
+        (entry) => `<div class="audit-row"><span class="mono">${fmtTime(entry.createdAt)}</span>
+          <span class="chip pending">${esc(entry.action)}</span><span>${esc(entry.actor)}</span>
+          <span class="hint">${esc(entry.target)}${entry.detail ? ` · ${esc(entry.detail.slice(0, 120))}` : ''}</span></div>`,
+      )
+      .join('')}</div>
+  </div>`;
+}
+
+function dossierVersionsCard() {
+  if (!state.dossierVersions) return '';
+  const item = state.dossier.find((entry) => entry.id === state.dossierItemId);
+  const versions = state.dossierVersions;
+  return `<div class="card"><div class="list-head">
+    <div><h2>版本历史</h2><p class="hint">${esc(state.dossierItemStatement)}</p></div>
+    <button class="btn small" data-action="close-dossier-versions">关闭</button>
+  </div>
+  <div class="version-list">${versions
+    .map(
+      (version) => `<div class="version-row">
+        <div class="version-head"><b>v${version.versionNo}</b><span>${fmtTime(version.createdAt)}</span>
+          <button class="btn small" data-action="rollback-dossier" data-version="${version.versionNo}" ${item && version.versionNo === item.currentVersion ? 'disabled' : ''}>回滚到此版本</button>
+        </div>
+        <pre class="diff">${esc(version.diff || '（无变化）')}</pre>
+      </div>`,
+    )
+    .join('')}</div></div>`;
+}
+
 function renderDossier() {
   if (!state.dossier.length) {
-    $('#view-dossier').innerHTML = emptyState('档案还是空的', '先在收件箱采纳几条候选，档案会自动生成版本。');
+    $('#view-dossier').innerHTML = `${projectProfileCard()}${manualDossierCard()}${auditTimelineCard()}${emptyState(
+      '档案还是空的',
+      '先在收件箱采纳几条候选，或手动添加一条隐性经验。',
+    )}`;
     return;
   }
   const groups = new Map();
@@ -586,7 +807,7 @@ function renderDossier() {
           <h3>${esc(categoryLabel(category))}</h3>
           ${items
             .map(
-              (item) => `<div class="dossier-item" data-filter-item="dossier" data-search="${esc(
+              (item) => `<div class="dossier-item" data-action="open-dossier-versions" data-id="${esc(item.id)}" data-filter-item="dossier" data-search="${esc(
                 `${item.statement} ${categoryLabel(category)}`.toLowerCase(),
               )}"><span>${esc(item.statement)}</span><small>v${item.currentVersion}</small></div>`,
             )
@@ -595,6 +816,10 @@ function renderDossier() {
       )
       .join('')}
   </div>
+  ${projectProfileCard()}
+  ${manualDossierCard()}
+  ${dossierVersionsCard()}
+  ${auditTimelineCard()}
   <div class="card">
     <h2>项目规则投影</h2>
     <p class="hint">把档案写进各 agent 的项目适配文件：AGENTS.md、CLAUDE.md、GEMINI.md、CONVENTIONS.md、.cursor/rules、.clinerules、.roo/rules、.windsurfrules、.qoder/rules、.kiro/steering。受管块写入，块外内容不改。</p>
@@ -684,6 +909,102 @@ function renderAgents() {
   </div>`;
 }
 
+function workspaceFilesCard() {
+  if (!state.workspaceFiles) return '';
+  const files = state.workspaceFiles
+    .map(
+      (file) => `<details class="workspace-file">
+        <summary>${esc(file.name)} ${file.exists ? '' : '（不存在）'}${file.truncated ? '（已截断）' : ''}${
+          file.blocks.length ? ` · <span class="hint">${file.blocks.length} 个受管块</span>` : ''
+        }</summary>
+        ${
+          file.exists
+            ? `<div class="row">${file.blocks
+                .map((block) => `<span class="chip">${esc(block.block)} hash=${esc(block.hash)}</span>`)
+                .join(' ') || '<span class="hint">无受管块</span>'}</div><pre class="brief">${esc(file.content)}</pre>`
+            : '<p class="hint">文件不存在</p>'
+        }
+      </details>`,
+    )
+    .join('');
+  return `<div class="task-context">
+    <div class="list-head"><h3>工作区文件</h3><button class="btn small" data-action="close-workspace-files">关闭</button></div>
+    ${files}
+  </div>`;
+}
+
+function taskContextCard() {
+  const context = state.taskContext;
+  if (!context) return '';
+  const agents = context.agents
+    .map(
+      (entry) =>
+        `<span class="chip style">${esc(agentLabel(entry.agent))} · ${entry.sessions} 会话 · ${entry.events} 事件${
+          entry.failures ? ` · 失败 ${entry.failures}` : ''
+        }</span>`,
+    )
+    .join(' ');
+  const sessions = context.sessions
+    .map(
+      (session) => `<tr><td>${esc(agentLabel(session.agent))}</td><td>${esc(session.title ?? '（无标题）')}</td>
+        <td>${session.events}</td><td>${session.failures}</td><td>${fmtTime(session.startedAt)}</td></tr>`,
+    )
+    .join('');
+  const handoffs = context.handoffs
+    .map(
+      (handoff) => `<div class="handoff-history-row">${esc(agentLabel(handoff.sourceAgent ?? 'unknown'))} → ${esc(
+        agentLabel(handoff.targetAgent),
+      )} · <b>${esc(handoff.state)}</b>${handoff.claimOrigin ? ` · ${handoff.claimOrigin === 'auto' ? '自动检测' : '人工认领'}` : ''}${
+        handoff.outcome ? ` · ${esc(handoff.outcome)}` : ''
+      }</div>`,
+    )
+    .join('');
+  return `<div class="task-context">
+    <div class="list-head"><h3>多 agent 上下文</h3><button class="btn small" data-action="close-task-context">关闭</button></div>
+    <div class="row" style="margin:6px 0">${agents || '<span class="hint">暂无关联会话</span>'}</div>
+    <div class="matrix-wrap"><table class="matrix"><thead><tr><th>Agent</th><th>会话</th><th>事件</th><th>失败</th><th>开始</th></tr></thead>
+      <tbody>${sessions || '<tr><td colspan="5">该任务还没有关联会话</td></tr>'}</tbody></table></div>
+    ${handoffs ? `<div class="handoff-history"><h3>交接历史</h3>${handoffs}</div>` : ''}
+  </div>`;
+}
+
+function continueCard() {
+  const plan = state.continuePlan;
+  if (!plan) return '';
+  return `<div class="task-context">
+    <div class="list-head"><h3>继续任务 · ${esc(agentLabel(plan.agent))}</h3><button class="btn small" data-action="close-continue">关闭</button></div>
+    <p class="hint">${esc(plan.note ?? '')}</p>
+    <pre class="diff">${esc(plan.command)}</pre>
+    <div class="row" style="margin-top:8px">
+      <button class="btn small" data-action="copy-continue-command">复制命令</button>
+      <button class="btn small" data-action="copy-continue-brief">复制上下文</button>
+      <span class="hint">${plan.tokens} tokens${plan.resume ? ' · 恢复会话' : ''}</span>
+    </div>
+    <pre class="brief" style="margin-top:10px">${esc(plan.brief)}</pre>
+  </div>`;
+}
+
+function handoffPreviewCard(preview) {
+  const files = preview.files
+    .map(
+      (file) => `<div class="file-plan ${file.conflict ? 'conflict' : ''}">
+        <div class="file-plan-head"><b>${esc(file.path)}</b><span>${esc(file.block)} · +${file.additions} / -${file.deletions}${file.conflict ? ' · 冲突' : ''}</span></div>
+        ${file.diff ? `<pre class="diff">${esc(file.diff)}</pre>` : '<p class="hint">内容无变化</p>'}
+      </div>`,
+    )
+    .join('');
+  return `<div class="handoff-preview">
+    <div class="list-head"><h3>交接预览</h3><span class="hint">${preview.tokens} tokens · ${esc(agentLabel(preview.targetAgent))}</span></div>
+    <div class="field"><label>交接简报（可编辑）</label><textarea id="brief-editor" class="brief-editor">${esc(preview.brief)}</textarea></div>
+    ${preview.conflicts.length ? `<p class="hint" style="color:var(--danger)">检测到受管块冲突，请先处理：${preview.conflicts.map((item) => esc(item.path)).join('、')}</p>` : ''}
+    <div class="file-plans">${files}</div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn primary" data-action="confirm-handoff" ${preview.conflicts.length ? 'disabled' : ''}>确认写入</button>
+      <button class="btn small" data-action="cancel-handoff-preview">取消</button>
+    </div>
+  </div>`;
+}
+
 function renderHandoff() {
   if (!currentWorkspace()) {
     $('#view-handoff').innerHTML = emptyState('还没有工作区', '先加载演示数据。');
@@ -755,6 +1076,12 @@ function renderHandoff() {
             <span>${Number(selected.sessionCount ?? 0)} 个关联会话</span>
             <span>更新 ${esc(selected.updatedAt?.slice(0, 16).replace('T', ' ') ?? '')}</span>
           </div>
+          <div class="row" style="margin:8px 0">
+            <button class="btn small" data-action="load-task-context">查看多 agent 上下文</button>
+            <button class="btn small" data-action="load-workspace-files">查看工作区文件</button>
+          </div>
+          ${state.taskContext && state.taskContext.task.id === selected.id ? taskContextCard() : ''}
+          ${state.workspaceFiles ? workspaceFilesCard() : ''}
           ${selected.nextStep ? `<p class="hint"><b>下一步：</b>${esc(selected.nextStep)}</p>` : ''}
           ${selected.acceptance ? `<p class="hint"><b>验收：</b>${esc(selected.acceptance)}</p>` : ''}
           <div class="field"><label>推进状态</label>
@@ -769,17 +1096,26 @@ function renderHandoff() {
               ${['antigravity', 'claude-code', 'codex', 'qoder'].map((agent) => `<option value="${agent}" ${state.selectedAgent === agent ? 'selected' : ''}>${esc(agentLabel(agent))}</option>`).join('')}
             </select>
           </div>
-          <button class="btn primary" data-action="write-handoff">生成并写入交接</button>
-          <p class="hint" style="margin-top:8px">写入 AGENTS.md / CLAUDE.md / HANDOFF.md 的受管块；块外内容不改。</p>
+          <button class="btn primary" data-action="preview-handoff">预览交接</button>
+          <p class="hint" style="margin-top:8px">先预览简报与受管块 diff；确认后才写入 AGENTS.md / CLAUDE.md / HANDOFF.md，块外内容不改。</p>
+          <div class="row" style="margin-top:8px">
+            <button class="btn" data-action="continue-task">继续任务（复制命令 + 上下文）</button>
+          </div>
+          ${state.continuePlan && state.continuePlan.task.id === selected.id ? continueCard() : ''}
+          ${state.handoffPreview && state.handoffPreview.task.id === selected.id ? handoffPreviewCard(state.handoffPreview) : ''}
         ` : '<h2>任务详情</h2><p class="hint">先创建任务，或在任务板上选择一张卡片。</p>'}
       </div>
     </div>
     ${state.brief ? `<div class="card"><h2>交接简报预览</h2><pre class="brief">${esc(state.brief)}</pre>
       <div class="row" style="margin-top:10px">
         <button class="btn small" data-action="copy-brief">复制简报</button>
-        <button class="btn small" data-action="claim-handoff" ${state.handoff ? '' : 'disabled'}>标记已认领</button>
-        <span class="hint">${state.handoff ? `交接 ${state.handoff.id} · ${state.handoff.state}` : ''}</span>
-      </div></div>` : ''}
+        <button class="btn small" data-action="claim-handoff" ${state.handoff && state.handoff.state === 'Written' ? '' : 'disabled'}>标记已认领</button>
+        <button class="btn small" data-action="ack-handoff" ${state.handoff && state.handoff.state === 'Claimed' ? '' : 'disabled'}>确认收到</button>
+        <button class="btn small" data-action="outcome-handoff" ${state.handoff && state.handoff.state === 'Acknowledged' ? '' : 'disabled'}>记录结果</button>
+      </div>
+      ${state.handoff ? `<div class="receipt">${['Written', 'Claimed', 'Acknowledged', 'Outcome'].map((step) => `<span class="receipt-step ${state.handoff.state === step ? 'active' : ''}">${step}</span>`).join('<i>→</i>')}<span class="hint">${esc(state.handoff.id)}${state.handoff.claimOrigin ? ` · ${state.handoff.claimOrigin === 'auto' ? '自动检测（待人工确认）' : '人工认领'}` : ''}${state.handoff.outcome ? ` · ${esc(state.handoff.outcome)}` : ''}</span></div>` : ''}
+      ${state.handoff?.files?.length ? `<details class="handoff-files"><summary>写入文件 ${state.handoff.files.length} 个</summary>${state.handoff.files.map((file) => `<div class="handoff-file-row"><span class="mono">${esc(file.path)}</span><span>${esc(file.block)}</span><span class="hint">${esc(file.beforeHash.slice(0, 8))} → ${esc(file.afterHash.slice(0, 8))}</span></div>`).join('')}</details>` : ''}
+    </div>` : ''}
   `;
 }
 
@@ -788,7 +1124,7 @@ async function copyText(text, label = '已复制') {
     await navigator.clipboard.writeText(text);
     toast(label);
   } catch {
-    toast('复制失败，请手动选择文本', 'error');
+    window.prompt('剪贴板不可用，请手动复制：', text);
   }
 }
 
@@ -860,6 +1196,17 @@ async function onAction(action, element) {
     localStorage.setItem('relay.workspaceId', state.workspaceId ?? '');
     closeDrawer();
     state.projectionPlans = [];
+    state.workspaceFiles = null;
+    state.dossierVersions = null;
+    state.dossierItemId = null;
+    state.dossierItemStatement = '';
+    state.evidenceEvents = null;
+    state.evidenceTitle = '';
+    state.taskContext = null;
+    state.continuePlan = null;
+    state.brief = null;
+    state.handoff = null;
+    state.handoffPreview = null;
     await loadWorkspaces();
     await refresh();
     return;
@@ -974,8 +1321,164 @@ async function onAction(action, element) {
     await copyText(state.selectedSession?.workspacePath ?? currentWorkspace()?.rootPath ?? '', '工作区路径已复制');
     return;
   }
+  if (action === 'copy-data-dir') {
+    await copyText(state.dataInfo?.dataDir ?? '', '数据目录已复制');
+    return;
+  }
+  if (action === 'open-data-dir') {
+    await openPath(state.dataInfo?.dataDir);
+    return;
+  }
+  if (action === 'open-workspace-dir') {
+    await openPath(currentWorkspace()?.rootPath);
+    return;
+  }
+  if (action === 'export-dossier') {
+    await exportDossier();
+    return;
+  }
+  if (action === 'delete-workspace') {
+    const workspace = currentWorkspace();
+    if (!workspace) return;
+    if (!confirm(`删除「${workspace.name}」的事件、候选、档案、任务与交接？原始日志不会被删除。`)) return;
+    if (!confirm('再次确认：此操作不可撤销。')) return;
+    const result = await api('/api/workspaces/delete', {
+      method: 'POST',
+      body: JSON.stringify({ workspaceId: workspace.id, confirm: true }),
+    });
+    state.workspaceId = null;
+    localStorage.removeItem('relay.workspaceId');
+    closeDrawer();
+    await loadWorkspaces();
+    await refresh();
+    toast(
+      `已删除：${result.sessions} 会话 / ${result.events} 事件 / ${result.dossierItems} 档案 / ${result.tasks} 任务`,
+    );
+    return;
+  }
+  if (action === 'show-evidence') {
+    const ids = (element.dataset.ids ?? '').split(',').filter(Boolean);
+    state.evidenceEvents = ids.length
+      ? await api(
+          `/api/evidence?workspaceId=${encodeURIComponent(state.workspaceId ?? '')}&eventIds=${encodeURIComponent(ids.join(','))}`,
+        )
+      : [];
+    state.evidenceTitle = element.dataset.title ?? '';
+    render();
+    return;
+  }
+  if (action === 'close-evidence') {
+    state.evidenceEvents = null;
+    state.evidenceTitle = '';
+    render();
+    return;
+  }
+  if (action === 'copy-launch') {
+    const agent = element.dataset.agent ?? 'unknown';
+    const sessionId = element.dataset.session ?? '';
+    const workspaceId = state.selectedSession?.workspaceId ?? state.workspaceId;
+    if (!workspaceId) return;
+    const result = await api(
+      `/api/launch-command?workspaceId=${encodeURIComponent(workspaceId)}&agent=${encodeURIComponent(agent)}${
+        sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ''
+      }`,
+    );
+    await copyText(result.command, result.resume ? '恢复命令已复制' : result.supported ? '启动命令已复制' : '工作区路径已复制（该 agent 无 CLI）');
+    return;
+  }
+  if (action === 'load-task-context') {
+    if (!state.selectedTaskId) return;
+    state.taskContext = await api(`/api/task-context?taskId=${encodeURIComponent(state.selectedTaskId)}`);
+    renderHandoff();
+    return;
+  }
+  if (action === 'load-workspace-files') {
+    if (!state.workspaceId) return;
+    state.workspaceFiles = await api(`/api/workspace-files?workspaceId=${encodeURIComponent(state.workspaceId)}`);
+    renderHandoff();
+    return;
+  }
+  if (action === 'close-workspace-files') {
+    state.workspaceFiles = null;
+    renderHandoff();
+    return;
+  }
+  if (action === 'close-task-context') {
+    state.taskContext = null;
+    renderHandoff();
+    return;
+  }
+  if (action === 'continue-task') {
+    if (!state.selectedTaskId) return;
+    const agent = $('#target-agent')?.value ?? 'antigravity';
+    state.selectedAgent = agent;
+    state.continuePlan = await api(
+      `/api/task-continue?taskId=${encodeURIComponent(state.selectedTaskId)}&agent=${encodeURIComponent(agent)}`,
+    );
+    renderHandoff();
+    toast('已生成继续方案，请复制命令或上下文');
+    return;
+  }
+  if (action === 'close-continue') {
+    state.continuePlan = null;
+    renderHandoff();
+    return;
+  }
+  if (action === 'copy-continue-command') {
+    await copyText(state.continuePlan?.command ?? '', '启动命令已复制');
+    return;
+  }
+  if (action === 'copy-continue-brief') {
+    await copyText(state.continuePlan?.brief ?? '', '任务上下文已复制');
+    return;
+  }
   if (action === 'copy-brief') {
     await copyText(state.brief ?? '', '交接简报已复制');
+    return;
+  }
+  if (action === 'add-manual-dossier') {
+    if (!state.workspaceId) return;
+    const category = $('#manual-category')?.value ?? 'style';
+    const statement = $('#manual-statement')?.value?.trim() ?? '';
+    const scope = $('#manual-scope')?.value === 'global' ? 'global' : 'project';
+    if (!statement) throw new Error('陈述不能为空');
+    await api('/api/dossier/manual', {
+      method: 'POST',
+      body: JSON.stringify({ workspaceId: state.workspaceId, category, statement, scope }),
+    });
+    await refresh();
+    renderDossier();
+    toast('已添加档案条目');
+    return;
+  }
+  if (action === 'open-dossier-versions') {
+    const itemId = element.dataset.id;
+    const result = await api(`/api/dossier/versions?itemId=${encodeURIComponent(itemId)}`);
+    state.dossierVersions = result.versions;
+    state.dossierItemId = itemId;
+    state.dossierItemStatement = result.item?.statement ?? '';
+    renderDossier();
+    return;
+  }
+  if (action === 'close-dossier-versions') {
+    state.dossierVersions = null;
+    state.dossierItemId = null;
+    renderDossier();
+    return;
+  }
+  if (action === 'rollback-dossier') {
+    const itemId = state.dossierItemId;
+    const versionNo = Number(element.dataset.version ?? 0);
+    if (!itemId || !versionNo) return;
+    if (!confirm(`回滚到 v${versionNo}？`)) return;
+    const result = await api('/api/dossier/rollback', {
+      method: 'POST',
+      body: JSON.stringify({ itemId, versionNo }),
+    });
+    state.dossierVersions = result.versions;
+    await refresh();
+    renderDossier();
+    toast(`已回滚到 v${versionNo}`);
     return;
   }
   if (action === 'close-search') {
@@ -1147,21 +1650,45 @@ async function onAction(action, element) {
     state.selectedTaskId = element.dataset.id;
     state.brief = null;
     state.handoff = null;
+    state.handoffPreview = null;
+    state.taskContext = null;
+    state.continuePlan = null;
     render();
     return;
   }
-  if (action === 'write-handoff') {
+  if (action === 'preview-handoff') {
     const agent = $('#target-agent')?.value ?? 'antigravity';
     state.selectedAgent = agent;
-    const result = await api('/api/handoff', {
+    const preview = await api('/api/handoff/preview', {
       method: 'POST',
       body: JSON.stringify({ taskId: state.selectedTaskId, targetAgent: agent }),
     });
+    state.handoffPreview = preview;
+    state.brief = null;
+    state.handoff = null;
+    renderHandoff();
+    toast('预览已生成，确认后写入');
+    return;
+  }
+  if (action === 'confirm-handoff') {
+    const preview = state.handoffPreview;
+    if (!preview) return;
+    const brief = $('#brief-editor')?.value ?? preview.brief;
+    const result = await api('/api/handoff', {
+      method: 'POST',
+      body: JSON.stringify({ taskId: preview.task.id, targetAgent: preview.targetAgent, brief }),
+    });
+    state.handoffPreview = null;
     state.brief = result.brief;
     state.handoff = result.handoff;
     await refresh();
     renderHandoff();
     toast('已写入工作区交接文件');
+    return;
+  }
+  if (action === 'cancel-handoff-preview') {
+    state.handoffPreview = null;
+    renderHandoff();
     return;
   }
   if (action === 'claim-handoff') {
@@ -1170,10 +1697,37 @@ async function onAction(action, element) {
       method: 'POST',
       body: JSON.stringify({ handoffId: state.handoff.id }),
     });
-    if (result.claimed) state.handoff = { ...state.handoff, state: 'Claimed' };
+    if (result.handoff) state.handoff = result.handoff;
+    else if (result.claimed) state.handoff = { ...state.handoff, state: 'Claimed' };
     await refresh();
     renderHandoff();
     toast(result.claimed ? '已认领，任务进入进行中' : '该交接已被认领');
+    return;
+  }
+  if (action === 'ack-handoff') {
+    if (!state.handoff) return;
+    const result = await api('/api/handoff/ack', {
+      method: 'POST',
+      body: JSON.stringify({ handoffId: state.handoff.id }),
+    });
+    if (result.handoff) state.handoff = result.handoff;
+    await refresh();
+    renderHandoff();
+    toast(result.acknowledged ? '已确认收到' : '当前状态不能确认收到');
+    return;
+  }
+  if (action === 'outcome-handoff') {
+    if (!state.handoff) return;
+    const outcome = prompt('记录交接结果（例如：完成 / 部分完成 / 失败 + 说明）');
+    if (!outcome) return;
+    const result = await api('/api/handoff/outcome', {
+      method: 'POST',
+      body: JSON.stringify({ handoffId: state.handoff.id, outcome }),
+    });
+    if (result.handoff) state.handoff = result.handoff;
+    await refresh();
+    renderHandoff();
+    toast(result.recorded ? '已记录交接结果' : '当前状态不能记录结果');
     return;
   }
 }

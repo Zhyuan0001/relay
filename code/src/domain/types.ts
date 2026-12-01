@@ -52,6 +52,8 @@ export type CandidateCategory =
 
 export type CandidateStatus = 'pending' | 'accepted' | 'ignored' | 'conflict';
 
+export type CandidateSignal = 'explicit' | 'behavior' | 'project' | 'manual' | 'rule';
+
 export type Scope = 'project' | 'global';
 
 export type HandoffState =
@@ -121,6 +123,7 @@ export interface Candidate {
   confidence: number;
   status: CandidateStatus;
   scope: Scope;
+  signal?: CandidateSignal;
   evidenceEventIds: string[];
   createdAt: string;
   updatedAt: string;
@@ -159,14 +162,30 @@ export interface Task {
   updatedAt: string;
 }
 
+export interface HandoffFile {
+  path: string;
+  block: string;
+  changed: boolean;
+  additions: number;
+  deletions: number;
+  beforeHash: string;
+  afterHash: string;
+}
+
 export interface Handoff {
   id: string;
   taskId: string;
+  sourceAgent?: AgentKind;
   targetAgent: AgentKind;
   state: HandoffState;
+  claimOrigin?: 'auto' | 'manual';
+  files?: HandoffFile[];
   brief: string;
   writtenAt?: string;
   claimedAt?: string;
+  acknowledgedAt?: string;
+  outcome?: string;
+  outcomeAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -190,6 +209,7 @@ export interface CandidateDraft {
   statement: string;
   confidence: number;
   scope: Scope;
+  signal?: CandidateSignal;
   evidenceEventIds: string[];
 }
 

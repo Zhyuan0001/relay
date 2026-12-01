@@ -273,6 +273,82 @@ pre.brief {
   overflow: auto;
 }
 
+.handoff-preview { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 12px; }
+.handoff-preview h3 { font-size: 12px; margin: 0; }
+.brief-editor {
+  width: 100%;
+  min-height: 190px;
+  resize: vertical;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.file-plans { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.file-plan { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--card); }
+.file-plan.conflict { border-color: var(--danger); }
+.file-plan-head { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; margin-bottom: 6px; }
+.file-plan-head span { color: var(--muted); font-size: 10px; text-align: right; overflow-wrap: anywhere; }
+pre.diff {
+  margin: 0;
+  background: var(--code-bg);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre;
+}
+.receipt { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; font-size: 10px; color: var(--muted); }
+.receipt-step { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
+.receipt-step.active { background: var(--teal-soft); border-color: var(--teal); color: var(--teal); }
+.receipt i { font-style: normal; color: var(--faint); }
+.dossier-item { cursor: pointer; }
+.dossier-item:hover { background: var(--accent-soft); }
+.version-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.version-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.version-head { display: flex; align-items: center; gap: 10px; font-size: 11px; margin-bottom: 6px; }
+.version-head span { color: var(--muted); font-size: 10px; }
+.version-head .btn { margin-left: auto; }
+.session-manager .matrix { margin-top: 8px; }
+.task-context { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 10px; }
+.task-context h3 { font-size: 12px; margin: 0 0 6px; }
+.handoff-history { margin-top: 10px; }
+.handoff-history-row { font-size: 11px; border-left: 3px solid var(--line); padding-left: 8px; margin-bottom: 4px; }
+.evidence-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
+.evidence-row pre {
+  margin: 6px 0 0;
+  background: var(--code-bg);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.evidence-source { font-size: 10px; color: var(--muted); margin-top: 4px; overflow-wrap: anywhere; }
+.audit-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.audit-row { display: flex; align-items: center; gap: 8px; font-size: 10.5px; border-bottom: 1px dashed var(--line); padding: 6px 0; flex-wrap: wrap; }
+.profile-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 10px 0; }
+.profile-grid b, .profile-section b { font-size: 11px; }
+.profile-grid p { margin: 2px 0 0; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.profile-section { margin-top: 10px; font-size: 11px; }
+.profile-section .row { margin-top: 4px; }
+.workspace-file { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
+.workspace-file summary { cursor: pointer; font-size: 11px; }
+.workspace-file pre.brief { max-height: 240px; margin-top: 8px; }
+.handoff-files { margin-top: 8px; font-size: 10.5px; }
+.handoff-files summary { cursor: pointer; }
+.handoff-file-row { display: flex; gap: 8px; flex-wrap: wrap; padding: 4px 0; border-bottom: 1px dashed var(--line); }
+.handoff-file-row .mono { overflow-wrap: anywhere; }
+
 .empty { text-align: center; padding: 40px 20px; color: var(--muted); }
 .empty b { display: block; color: var(--ink); font-size: 16px; margin-bottom: 6px; }
 

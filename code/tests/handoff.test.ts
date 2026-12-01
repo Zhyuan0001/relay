@@ -49,6 +49,8 @@ test('handoff: managed blocks preserve user content, idempotent, conflict, claim
       '$1手工修改\n$3',
     );
     writeFileSync(agentsPath, tampered, 'utf8');
+    const conflictPreview = service.preview(task.id, 'antigravity', { workspaceRoot: env.workspaceRoot });
+    assert.ok(conflictPreview.conflicts.length > 0);
     assert.throws(() => service.write(task.id, 'antigravity', { workspaceRoot: env.workspaceRoot }), /RELAY-E004/);
 
     const stalePath = join(env.workspaceRoot, 'STALE.md');
@@ -94,6 +96,46 @@ test('handoff: long brief keeps next/acceptance and paired untrusted markers', (
     const ends = (result.text.match(/<<<END UNTRUSTED/g) ?? []).length;
     assert.equal(starts, ends);
     assert.ok(result.tokens <= 1500, `tokens ${result.tokens}`);
+  } finally {
+    env.store.close();
+  }
+});
+
+test('handoff: brief failures only come from task-linked sessions', () => {
+  const env = createEnv();
+  try {
+    new ExtractionService(env.store).extract(env.workspace.id);
+    const review = new ReviewService(env.store);
+    review.accept(review.inbox(env.workspace.id)[0].id);
+    const sessions = env.store.listSessions(env.workspace.id);
+    const task = env.store.createTask({
+      workspaceId: env.workspace.id,
+      title: '会话范围测试',
+      goal: '简报只使用关联会话。',
+      nextStep: '继续实现。',
+      acceptance: '未关联会话的失败不出现。',
+    });
+    env.store.linkSession(task.id, sessions[0].id);
+    env.store.appendEvents([
+      {
+        id: 'unlinked-failure',
+        sessionId: sessions[1].id,
+        type: 'tool_result',
+        occurredAt: '2026-01-06T10:00:00.000Z',
+        tool: 'Bash',
+        output: 'UNLINKED_FAILURE_SHOULD_NOT_APPEAR',
+        success: false,
+        provenance: {
+          agent: 'qoder',
+          sourcePath: '/tmp/unlinked.jsonl',
+          lineNo: 1,
+          blockIndex: 0,
+          occurredAt: '2026-01-06T10:00:00.000Z',
+        },
+      },
+    ]);
+    const brief = new HandoffService(env.store).buildBrief(task.id, 'antigravity');
+    assert.ok(!brief.text.includes('UNLINKED_FAILURE_SHOULD_NOT_APPEAR'));
   } finally {
     env.store.close();
   }

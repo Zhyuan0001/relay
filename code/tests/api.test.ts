@@ -28,16 +28,45 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
     const demo = await call('/api/demo', { method: 'POST' });
     const workspaceId = demo.workspace.id as string;
     assert.ok(workspaceId);
+    const profile = await call(`/api/project-profile?workspaceId=${workspaceId}`);
+    assert.equal(profile.rootPath, demo.workspace.rootPath);
     const inbox = await call(`/api/inbox?workspaceId=${workspaceId}`);
     assert.ok(inbox.length > 0);
+    const candidateWithEvidence = inbox.find((candidate: any) => candidate.evidenceEventIds.length > 0);
+    assert.ok(candidateWithEvidence);
+    const evidence = await call(
+      `/api/evidence?workspaceId=${workspaceId}&eventIds=${encodeURIComponent(candidateWithEvidence.evidenceEventIds.join(','))}`,
+    );
+    assert.ok(evidence.length >= 1);
+    assert.ok(evidence[0].provenance);
     await call('/api/review/accept', { method: 'POST', body: JSON.stringify({ candidateId: inbox[0].id }) });
     const dossier = await call(`/api/dossier?workspaceId=${workspaceId}`);
     assert.ok(dossier.length > 0);
+    const versions = await call(`/api/dossier/versions?itemId=${encodeURIComponent(dossier[0].id)}`);
+    assert.ok(versions.versions.length >= 1);
+    assert.match(versions.versions[0].diff, /\+/);
+    const rolled = await call('/api/dossier/rollback', {
+      method: 'POST',
+      body: JSON.stringify({ itemId: dossier[0].id, versionNo: versions.versions[0].versionNo }),
+    });
+    assert.equal(rolled.item.currentVersion, versions.versions[0].versionNo + 1);
+    const manual = await call('/api/dossier/manual', {
+      method: 'POST',
+      body: JSON.stringify({ workspaceId, category: 'docs', statement: '手动档案：文档统一放 docs/' }),
+    });
+    assert.equal(manual.item.currentVersion, 1);
+    assert.equal(manual.item.statement, '手动档案：文档统一放 docs/');
 
     const tasks = await call(`/api/tasks?workspaceId=${workspaceId}`);
     const task = tasks[0];
     const index = await call('/api/session-index');
     assert.ok(index.length >= 1);
+    const overview = await call(`/api/session-overview?workspaceId=${workspaceId}`);
+    assert.ok(overview.total.sessions >= 3);
+    assert.ok(overview.agents.some((entry: any) => entry.agent === 'qoder'));
+    const launch = await call(`/api/launch-command?workspaceId=${workspaceId}&agent=claude-code`);
+    assert.equal(launch.supported, true);
+    assert.match(launch.command, /claude/);
     const demoIndex = index.find((entry: any) => entry.workspace.id === workspaceId);
     assert.equal(demoIndex.sessions.length, 3);
     const sessionId = demoIndex.sessions[0].id;
@@ -48,6 +77,17 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
       body: JSON.stringify({ taskId: task.id, sessionIds: [sessionId] }),
     });
     assert.equal(linked.linked, 1);
+    const context = await call(`/api/task-context?taskId=${task.id}`);
+    assert.ok(context.sessions.length >= 1);
+    const continuePlan = await call(`/api/task-continue?taskId=${task.id}&agent=claude-code`);
+    assert.match(continuePlan.brief, /交接简报/);
+    assert.match(continuePlan.command, /claude/);
+    const claudeSession = demoIndex.sessions.find((entry: any) => entry.agent === 'claude-code');
+    const resume = await call(
+      `/api/launch-command?workspaceId=${workspaceId}&agent=claude-code&sessionId=${encodeURIComponent(claudeSession.id)}`,
+    );
+    assert.equal(resume.resume, true);
+    assert.match(resume.command, /--resume/);
     const suggestions = await call(`/api/task-suggestions?workspaceId=${workspaceId}`);
     assert.ok(Array.isArray(suggestions));
     const extra = await call('/api/tasks', {
@@ -60,17 +100,42 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
       body: JSON.stringify({ taskId: extra.id, status: 'blocked' }),
     });
     assert.equal(blocked.status, 'blocked');
+    const preview = await call('/api/handoff/preview', {
+      method: 'POST',
+      body: JSON.stringify({ taskId: task.id, targetAgent: 'antigravity' }),
+    });
+    assert.match(preview.brief, /交接简报/);
+    assert.ok(preview.files.length >= 2);
     const handoff = await call('/api/handoff', {
       method: 'POST',
       body: JSON.stringify({ taskId: task.id, targetAgent: 'antigravity' }),
     });
     assert.match(handoff.brief, /交接简报/);
     assert.ok(handoff.files.length >= 2);
+    assert.ok(handoff.handoff.files.length >= 2);
+    assert.equal(handoff.handoff.files[0].afterHash.length, 40);
+    assert.equal(handoff.handoff.sourceAgent, 'qoder');
     const claimed = await call('/api/handoff/claim', {
       method: 'POST',
       body: JSON.stringify({ handoffId: handoff.handoff.id }),
     });
     assert.equal(claimed.claimed, true);
+    assert.equal(claimed.handoff.claimOrigin, 'manual');
+    const acknowledged = await call('/api/handoff/ack', {
+      method: 'POST',
+      body: JSON.stringify({ handoffId: handoff.handoff.id }),
+    });
+    assert.equal(acknowledged.acknowledged, true);
+    assert.equal(acknowledged.handoff.state, 'Acknowledged');
+    const outcome = await call('/api/handoff/outcome', {
+      method: 'POST',
+      body: JSON.stringify({ handoffId: handoff.handoff.id, outcome: '完成：演示通过' }),
+    });
+    assert.equal(outcome.recorded, true);
+    assert.equal(outcome.handoff.state, 'Outcome');
+    const workspaceFiles = await call(`/api/workspace-files?workspaceId=${workspaceId}`);
+    assert.ok(workspaceFiles.find((file: any) => file.name === 'AGENTS.md' && file.exists && file.blocks.length > 0));
+    assert.ok(workspaceFiles.find((file: any) => file.name === 'HANDOFF.md' && file.exists));
     const afterClaim = (await call(`/api/tasks?workspaceId=${workspaceId}`)).find(
       (item: any) => item.id === task.id,
     );
@@ -79,6 +144,10 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
 
     const stats = await call(`/api/stats?workspaceId=${workspaceId}`);
     assert.equal(stats.sessions, 3);
+    const audit = await call(`/api/audit?workspaceId=${workspaceId}`);
+    assert.ok(audit.some((entry: any) => entry.action === 'candidate.accepted'));
+    assert.ok(audit.some((entry: any) => entry.action === 'dossier.manual'));
+    assert.ok(audit.some((entry: any) => entry.action === 'handoff.written'));
 
     const search = await call(`/api/search?workspaceId=${workspaceId}&q=${encodeURIComponent('pnpm')}`);
     assert.ok(search.events.length > 0 || search.candidates.length > 0);
@@ -86,6 +155,24 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
     assert.ok(catalog.some((agent: any) => agent.id === 'qoder'));
     const html = await fetch(`${base}/`).then((response) => response.text());
     assert.match(html, /接力/);
+
+    const dataInfo = await call('/api/data-info');
+    assert.ok(dataInfo.dbPath);
+    const exported = await call(`/api/export?workspaceId=${workspaceId}`);
+    assert.equal(exported.workspace.rootPath, '<workspace>');
+    assert.ok(exported.dossier.length > 0);
+    const exportedText = JSON.stringify(exported);
+    assert.ok(!exportedText.includes('sk-'));
+    assert.ok(!exportedText.includes('@example.com'));
+    const deleted = await call('/api/workspaces/delete', {
+      method: 'POST',
+      body: JSON.stringify({ workspaceId, confirm: true }),
+    });
+    assert.equal(deleted.deleted, true);
+    const workspaces = await call('/api/workspaces');
+    assert.ok(!workspaces.some((entry: any) => entry.id === workspaceId));
+    const emptyDossier = await call(`/api/dossier?workspaceId=${workspaceId}`);
+    assert.equal(emptyDossier.length, 0);
   } finally {
     await relay.close();
   }

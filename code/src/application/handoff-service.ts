@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AgentKind, Handoff } from '../domain/types.ts';
+import type { AgentKind, Handoff, Task } from '../domain/types.ts';
 import type { EventStore } from '../infrastructure/event-store.ts';
 import {
   applyWritePlan,
@@ -9,6 +9,7 @@ import {
   type WritePlan,
 } from '../infrastructure/managed-block-writer.ts';
 import { sanitizeText, wrapUntrusted } from '../infrastructure/redactor.ts';
+import { sha1 } from '../shared/hash.ts';
 import { agentLabel, categoryLabel, TASK_STATUS_LABELS } from '../domain/labels.ts';
 
 export interface BriefResult {
@@ -20,6 +21,15 @@ export interface WriteHandoffResult {
   handoff: Handoff;
   brief: string;
   files: WritePlan[];
+}
+
+export interface HandoffPreview {
+  task: Task;
+  targetAgent: AgentKind;
+  brief: string;
+  tokens: number;
+  files: WritePlan[];
+  conflicts: Array<{ path: string; block: string }>;
 }
 
 const MAX_TOKENS = 1500;
@@ -44,7 +54,8 @@ export class HandoffService {
     const items = this.store.listDossier(task.workspaceId);
     const rules = items.filter((item) => item.category !== 'environment');
     const environment = items.filter((item) => item.category === 'environment');
-    const events = this.store.listEventsForWorkspace(task.workspaceId);
+    const sessionIds = new Set(this.store.listTaskSessionIds(taskId));
+    const events = this.store.listEventsForWorkspace(task.workspaceId).filter((event) => sessionIds.has(event.sessionId));
     const failures = events
       .filter((event) => event.type === 'tool_result' && event.success === false)
       .slice(-5)
@@ -110,19 +121,26 @@ export class HandoffService {
     return { text, tokens: Math.ceil(text.length / 4) };
   }
 
-  write(
+  private compose(
     taskId: string,
     targetAgent: AgentKind,
-    options: { workspaceRoot?: string; backupDir?: string } = {},
-  ): WriteHandoffResult {
+    options: { workspaceRoot?: string; brief?: string } = {},
+  ): { task: Task; root: string; brief: string; plans: WritePlan[] } {
     const task = this.store.getTask(taskId);
     if (!task) throw new Error(`task not found: ${taskId}`);
     const workspace = this.store.getWorkspace(task.workspaceId);
     const root = options.workspaceRoot ?? workspace?.rootPath;
     if (!root) throw new Error(`workspace not found for task: ${taskId}`);
-    mkdirSync(root, { recursive: true });
 
-    const { text: brief } = this.buildBrief(taskId, targetAgent);
+    const { text: generated } = this.buildBrief(taskId, targetAgent);
+    const edited = options.brief?.trim();
+    let brief = generated;
+    if (edited) {
+      if (edited.length > MAX_CHARS || edited.split('\n').length > MAX_LINES) {
+        throw new Error('RELAY-E009 brief exceeds budget (1500 tokens / 120 lines)');
+      }
+      brief = sanitizeText(edited).text.trim();
+    }
     const items = this.store.listDossier(task.workspaceId);
     const rules = items.filter((item) => item.category !== 'environment');
     const environment = items.filter((item) => item.category === 'environment');
@@ -145,20 +163,74 @@ export class HandoffService {
       ]),
       planManagedBlock(handoffPath, 'handoff', brief),
     ];
+    return { task, root, brief, plans };
+  }
+
+  preview(
+    taskId: string,
+    targetAgent: AgentKind = 'unknown',
+    options: { workspaceRoot?: string; brief?: string } = {},
+  ): HandoffPreview {
+    const { task, brief, plans } = this.compose(taskId, targetAgent, options);
+    return {
+      task,
+      targetAgent,
+      brief,
+      tokens: Math.ceil(brief.length / 4),
+      files: plans,
+      conflicts: plans
+        .filter((plan) => plan.conflict)
+        .map((plan) => ({ path: plan.path, block: plan.block })),
+    };
+  }
+
+  write(
+    taskId: string,
+    targetAgent: AgentKind,
+    options: { workspaceRoot?: string; backupDir?: string; brief?: string } = {},
+  ): WriteHandoffResult {
+    const { task, root, brief, plans } = this.compose(taskId, targetAgent, options);
     const conflict = plans.find((plan) => plan.conflict);
     if (conflict) {
       throw new Error(`RELAY-E004 managed block conflict: ${conflict.path}#${conflict.block}`);
     }
+    mkdirSync(root, { recursive: true });
     for (const plan of plans) applyWritePlan(plan, { backupDir: options.backupDir ?? join(root, '.relay', 'backup') });
-    const handoff = this.store.createHandoff({ taskId, targetAgent, brief, state: 'Written' });
+    const files = plans.map((plan) => ({
+      path: plan.path,
+      block: plan.block,
+      changed: plan.changed,
+      additions: plan.additions,
+      deletions: plan.deletions,
+      beforeHash: sha1(plan.before),
+      afterHash: sha1(plan.after),
+    }));
+    const handoff = this.store.createHandoff({
+      taskId,
+      targetAgent,
+      sourceAgent: this.store.lastClaimedAgent(taskId) ?? task.ownerAgent ?? this.store.taskSourceAgent(taskId),
+      brief,
+      files,
+      state: 'Written',
+    });
     this.store.updateTaskOwner(taskId, targetAgent);
     this.store.audit('system', 'handoff.written', handoff.id, JSON.stringify({ targetAgent, files: plans.map((plan) => plan.path) }));
     return { handoff, brief, files: plans };
   }
 
-  claim(handoffId: string): boolean {
+  acknowledge(handoffId: string): boolean {
+    return this.store.acknowledgeHandoff(handoffId);
+  }
+
+  recordOutcome(handoffId: string, outcome: string): boolean {
+    const text = sanitizeText(outcome).text.trim();
+    if (!text) throw new Error('outcome is required');
+    return this.store.recordHandoffOutcome(handoffId, text);
+  }
+
+  claim(handoffId: string, origin: 'auto' | 'manual' = 'manual'): boolean {
     const handoff = this.store.getHandoff(handoffId);
-    if (!handoff || !this.store.claimHandoff(handoffId)) return false;
+    if (!handoff || !this.store.claimHandoff(handoffId, origin)) return false;
     this.store.updateTaskOwner(handoff.taskId, handoff.targetAgent);
     this.store.updateTaskStatus(handoff.taskId, 'in-progress');
     return true;
