@@ -36,6 +36,23 @@ const MAX_TOKENS = 1500;
 const MAX_CHARS = MAX_TOKENS * 4;
 const MAX_LINES = 120;
 
+const BRIEF_FIELDS = ['task', 'status', 'decisions', 'failures', 'environment', 'next', 'acceptance', 'evidence'] as const;
+export const BRIEF_FIELD_IDS: readonly string[] = BRIEF_FIELDS;
+type BriefField = (typeof BRIEF_FIELDS)[number];
+const MANDATORY_BRIEF_FIELDS: BriefField[] = ['task', 'status', 'decisions', 'failures', 'environment', 'next'];
+
+function selectBriefFields(fields?: string[]): Set<BriefField> {
+  const selected = new Set<BriefField>(MANDATORY_BRIEF_FIELDS);
+  if (!fields) {
+    for (const field of BRIEF_FIELDS) selected.add(field);
+    return selected;
+  }
+  for (const field of fields) {
+    if ((BRIEF_FIELDS as readonly string[]).includes(field)) selected.add(field as BriefField);
+  }
+  return selected;
+}
+
 function summarize(text: string, max = 140): string {
   const oneLine = text.replace(/\s+/g, ' ').trim();
   return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
@@ -48,9 +65,10 @@ export class HandoffService {
     this.store = store;
   }
 
-  buildBrief(taskId: string, targetAgent: AgentKind = 'unknown'): BriefResult {
+  buildBrief(taskId: string, targetAgent: AgentKind = 'unknown', fields?: string[]): BriefResult {
     const task = this.store.getTask(taskId);
     if (!task) throw new Error(`task not found: ${taskId}`);
+    const selected = selectBriefFields(fields);
     const items = this.store.listDossier(task.workspaceId);
     const rules = items.filter((item) => item.category !== 'environment');
     const environment = items.filter((item) => item.category === 'environment');
@@ -87,7 +105,7 @@ export class HandoffService {
       acceptance: ['## 验收条件', safe(task.acceptance) || '（未填写）', ''],
       evidence: ['## 证据', `- 关联会话 ${sessions.length} 个；档案 ${items.length} 条；最近失败 ${failures.length} 条`, ''],
     };
-    const order = ['header', 'task', 'status', 'decisions', 'failures', 'environment', 'next', 'acceptance', 'evidence'];
+    const order = ['header', ...BRIEF_FIELDS.filter((field) => selected.has(field))];
     const render = (): string => `${order.flatMap((key) => sections[key]).join('\n').trimEnd()}\n`;
     const over = (): boolean => render().length > MAX_CHARS || render().split('\n').length > MAX_LINES;
 
@@ -107,7 +125,7 @@ export class HandoffService {
       } else if (failures.length > 1) {
         failures.pop();
         sections.failures = ['## 失败尝试（不要重复）', ...failures, ''];
-      } else if (sections.evidence[1] !== '- （已裁剪，预算 1,500 token）') {
+      } else if (selected.has('evidence') && sections.evidence[1] !== '- （已裁剪，预算 1,500 token）') {
         sections.evidence = ['## 证据', '- （已裁剪，预算 1,500 token）', ''];
       } else {
         sections.decisions = ['## 已确认决策', '- （超出预算，请查看档案）', ''];
@@ -124,7 +142,7 @@ export class HandoffService {
   private compose(
     taskId: string,
     targetAgent: AgentKind,
-    options: { workspaceRoot?: string; brief?: string } = {},
+    options: { workspaceRoot?: string; brief?: string; fields?: string[] } = {},
   ): { task: Task; root: string; brief: string; plans: WritePlan[] } {
     const task = this.store.getTask(taskId);
     if (!task) throw new Error(`task not found: ${taskId}`);
@@ -132,7 +150,7 @@ export class HandoffService {
     const root = options.workspaceRoot ?? workspace?.rootPath;
     if (!root) throw new Error(`workspace not found for task: ${taskId}`);
 
-    const { text: generated } = this.buildBrief(taskId, targetAgent);
+    const { text: generated } = this.buildBrief(taskId, targetAgent, options.fields);
     const edited = options.brief?.trim();
     let brief = generated;
     if (edited) {
@@ -169,7 +187,7 @@ export class HandoffService {
   preview(
     taskId: string,
     targetAgent: AgentKind = 'unknown',
-    options: { workspaceRoot?: string; brief?: string } = {},
+    options: { workspaceRoot?: string; brief?: string; fields?: string[] } = {},
   ): HandoffPreview {
     const { task, brief, plans } = this.compose(taskId, targetAgent, options);
     return {
@@ -187,7 +205,7 @@ export class HandoffService {
   write(
     taskId: string,
     targetAgent: AgentKind,
-    options: { workspaceRoot?: string; backupDir?: string; brief?: string } = {},
+    options: { workspaceRoot?: string; backupDir?: string; brief?: string; fields?: string[] } = {},
   ): WriteHandoffResult {
     const { task, root, brief, plans } = this.compose(taskId, targetAgent, options);
     const conflict = plans.find((plan) => plan.conflict);

@@ -1,7 +1,7 @@
 # 软件测试文档 · 接力 Relay
 
-> 版本：v0.2（2026-12-01，U1 交接预览/确认/回执后）
-> 状态：已记录 v0.3.0 + U1 基线；软件升级后继续更新结果、截图与追踪矩阵，再生成 v1.0 定稿。
+> 版本：v1.0（2026-12-01，产品 v1.0.0；FR-13/15/16/18/20/26/27 升级后）
+> 状态：自动化基线已定稿；手工验收与性能/可访问性记录按 §6/§7 继续补充。
 > 依据：《软件需求规约》v1.0（2026-11-20 冻结）、《软件设计模型》v1.0、《实现补充说明-技术选型》v1.0。
 
 ## 1 引言
@@ -47,7 +47,7 @@
 
 ```text
 $ npm test
-ℹ tests 33  ℹ pass 33  ℹ fail 0  ℹ duration_ms ~1494
+ℹ tests 36  ℹ pass 36  ℹ fail 0  ℹ duration_ms ~2875
 ```
 
 | 测试文件 | 覆盖点 |
@@ -55,9 +55,11 @@ $ npm test
 | `adapter.test.ts` | Qoder 块类型、工具调用、编辑、坏行隔离 |
 | `adapters-more.test.ts` | Roo、Codex、Gemini、DeepSeek Harness、真实 Claude、通用 JSONL、Cline、Aider、probe、catalog |
 | `antigravity.test.ts` | 摘要适配：workspace URI、纳秒时间戳 |
-| `api.test.ts` | HTTP API：demo、inbox（含冲突）、dossier/versions/manual、task/task-context/task-continue、handoff/claim/ack/outcome（claimOrigin/文件哈希）、stats、project-profile、evidence、audit |
-| `handoff.test.ts` | 受管块保留用户内容、幂等、冲突、claim-once、长简报裁剪、任务会话范围、编辑预算/受管块标记 |
+| `api.test.ts` | HTTP API：demo、inbox（含 agent 标签/冲突）、批量审核/合并、dossier/versions/manual、task/task-context/task-continue、handoff/claim/ack/outcome（claimOrigin/文件哈希）、简报字段选择/交接 JSON 导出、stats 时间范围、project-profile、evidence、audit |
+| `handoff.test.ts` | 受管块保留用户内容、幂等、冲突、claim-once、长简报裁剪、任务会话范围、编辑预算/受管块标记、简报字段选择 |
 | `handoff-receipt.test.ts` | 预览不落盘、编辑简报、Written→Claimed→Acknowledged→Outcome |
+| `job-manager.test.ts` | 导入任务创建/进度/取消/保留策略 |
+| `import-job.test.ts` | 取消后补齐提取/认领；HTTP job 生命周期 |
 | `pipeline.test.ts` | 导入、提取、统计、重复导入幂等、按 cwd 路由 |
 | `project-profile.test.ts` | 项目画像：lockfile、scripts、框架、目录、CI、规则文件 |
 | `projection.test.ts` | 10 个项目规则文件、保留用户内容、幂等 |
@@ -69,7 +71,7 @@ $ npm test
 
 ### 4.2 覆盖说明
 
-- 主链路（导入→脱敏→提取→审核→档案版本→任务→交接→claim→统计）均有自动化或集成覆盖；U1 的预览/编辑/确认/回执、A2 的版本 diff/回滚、会话总览/启动命令、多 agent 任务上下文/继续任务 API 有专门断言。
+- 主链路（导入→脱敏→提取→审核→档案版本→任务→交接→claim→统计）均有自动化或集成覆盖；U1 的预览/编辑/确认/回执、简报字段选择/交接 JSON 导出、A2 的版本 diff/回滚、会话总览/启动命令、多 agent 任务上下文/继续任务 API、导入任务进度/取消、批量审核/合并、统计时间范围、三步引导有专门断言或手工验证。
 - UI 交互未做浏览器自动化；以手工验收 + Linux smoke 补充。
 - 性能与可访问性尚未实测，见 §7。
 
@@ -99,12 +101,12 @@ $ npm test
 | FR-10 习惯候选 | 单元 | 提取 + 归一化去重 + 项目画像 + 跨会话弱信号；未做量化评估 | ⚠️ |
 | FR-11 环境事实 | 单元 | 提取 + 交接"环境"节 + 项目画像 | ✅ |
 | FR-12 任务状态 | 单元 | 任务字段与任务建议可用；未从会话自动提取状态 | ⚠️ |
-| FR-13 候选审核 | 集成 | `review.test.ts` 接受/改写/忽略；审计时间线；冲突箱；合并/批量待补 | ⚠️ |
+| FR-13 候选审核 | 集成 | `review.test.ts` 接受/改写/忽略；`api.test.ts` 类别/置信度/来源筛选、批量审核、合并；审计时间线；冲突箱 | ✅ |
 | FR-14 档案版本 | 集成 | `review.test.ts` 升版/回滚（新版本）/版本 diff；档案页版本历史；手动录入 | ✅ |
-| FR-15 交接简报 | 集成 | `handoff.test.ts` 预算；预览/编辑/确认写入；字段勾选待补 | ⚠️ |
-| FR-16 写入与注入 | 集成 | `handoff.test.ts`、`projection.test.ts`、`handoff-receipt.test.ts`；diff/确认/幂等/冲突/文件哈希；JSON 导出待补 | ⚠️ |
+| FR-15 交接简报 | 集成 | `handoff.test.ts` 预算/字段选择；预览/编辑/确认写入；UI 必选固定、可选勾选 | ✅ |
+| FR-16 写入与注入 | 集成 | `handoff.test.ts`、`projection.test.ts`、`handoff-receipt.test.ts`；diff/确认/幂等/冲突/文件哈希；`/api/handoff/export` 交接 JSON（含档案版本/候选证据/会话） | ✅ |
 | FR-17 claim（P1） | 集成 | `handoff.test.ts`、`handoff-receipt.test.ts`；claim-once + 自动/人工 claimOrigin + Ack/Outcome（Ack 后才能 Outcome） | ✅ |
-| FR-18 统计 | 集成 | `api.test.ts` stats；时间筛选待补 | ⚠️ |
+| FR-18 统计 | 集成 | `api.test.ts` stats 7 天/全部；UI 7/30/90/全部切换 | ✅ |
 | FR-19 触发（P1） | 集成 | watcher 自动导入 | ⚠️ P1 |
 | FR-20 数据管理 | 集成 | 删除级联/脱敏导出/数据目录/打开目录；脱敏规则编辑待补 | ⚠️ |
 | FR-21 台账 | 单元 | catalog 测试 + 台账视图 | ✅ |
@@ -112,8 +114,8 @@ $ npm test
 | FR-23 任务/派工 | 集成 | `taskboard.test.ts` + `api.test.ts` 的 task-context/task-continue；兼容矩阵注入待补 | ⚠️ |
 | FR-24 hooks（P1） | — | 未实现 | ❌ P1 |
 | FR-25 搜索（P1） | 集成 | `/api/search` + 头部搜索 | ✅ |
-| FR-26 引导 | 手工 | demo + 空状态；三步引导待补 | ⚠️ |
-| FR-27 进度/取消 | — | 未实现 | ❌ |
+| FR-26 引导 | 手工 | 三步引导卡（注册/导入/审核）、隐藏与重开；demo + 空状态 | ✅ |
+| FR-27 进度/取消 | 单元+手工 | `job-manager.test.ts`；`POST /api/import/jobs`、`GET /api/import/job`、`POST /api/import/job/cancel`；UI 进度条/取消；实测取消后保留已导入 1/4 来源 | ✅ |
 | FR-28 会话-任务 | 集成 | `taskboard.test.ts` | ✅ |
 | FR-29 撤销（P1） | 集成 | 回滚/备份；恢复 UI 待补 | ⚠️ P1 |
 | FR-30 跨工作区（P1） | — | 未实现 | ❌ P1 |
@@ -127,7 +129,7 @@ $ npm test
 | B-02 | 接受两条候选生成 v2 | 收件箱接受 → 档案版本 | diff 正确、可导出 | ✅ 自动化覆盖 |
 | B-03 | 生成并写入交接 | 任务 → 目标 agent → 预览 → 编辑 → 确认写入 → 回执 | diff 正确、幂等、冲突提示 | ✅ |
 | B-04 | 新会话自动 Claim | 导入新会话 → claim | Claimed 或手工认领 | ✅ 自动化覆盖 |
-| B-05 | 30 天统计 | 概览 KPI | 与事件库一致 | ⚠️ 时间筛选待补 |
+| B-05 | 30 天统计 | 概览 KPI / 时间范围 | 与事件库一致 | ✅ 已支持 7/30/90/全部 |
 | B-06 | 损坏行 | 导入含坏行日志 | 跳过并记录，其余正常 | ✅ 自动化覆盖 |
 | B-07 | 受管块被改 | 手工修改块内内容 → 写入 | 冲突提示，不覆盖 | ✅ 自动化覆盖 |
 | B-08 | 文件被占用 | 写入时占用目标文件 | 失败保留原文件，可重试 | ⚠️ UI 重试待补 |
@@ -152,19 +154,19 @@ $ npm test
 | 编号 | 描述 | 影响 | 计划 |
 |---|---|---|---|
 | D-01 | ~~交接写入无预览/diff 确认~~ | 已修复（U1）：预览/编辑/确认/回执 | ✅ |
-| D-02 | 档案版本无 diff/回滚 API/UI | 版本卖点展示不全 | Phase A2 |
+| D-02 | ~~档案版本无 diff/回滚 API/UI~~ | 已修复（A2）：版本 diff/回滚（新版本）/手动录入 | ✅ |
 | D-03 | ~~无按项目删除/导出/数据目录入口~~ | 已修复（FR-20）：删除/导出/目录；脱敏规则编辑待补 | ⚠️ |
 | D-04 | ~~打开工作区目录未实现~~ | 已修复（FR-31）：Electron `shell.openPath` | ✅ |
-| D-05 | 无三步引导 | FR-26 部分 | Phase A5 |
-| D-06 | 无批量审核/合并 | FR-13 部分 | Phase A6 |
-| D-07 | 无进度/取消与导入预览 | FR-27/07 部分 | Phase A7 |
+| D-05 | ~~无三步引导~~ | 已修复（FR-26）：三步引导卡，可隐藏/重开 | ✅ |
+| D-06 | ~~无批量审核/合并~~ | 已修复（FR-13）：批量采纳/忽略（二次确认）、合并入指定档案条目 | ✅ |
+| D-07 | 导入预览（事件数/脱敏命中，不写库）未实现 | FR-07 部分；进度/取消已完成 | Phase A7 |
 | D-08 | 单文件多 sessionId 未切分 | 解析限制 | ROADMAP |
 | D-09 | Cursor 仅 hooks；Devin 云端-only | 支持边界 | 文档声明 |
 | D-10 | macOS 未签名；Windows 仅 CI 验证 | 分发限制 | 提交说明披露 |
 
 ## 9 后续更新计划
 
-1. 软件升级完成后，重新执行 `npm test` 并更新 §4 结果（U1 后为 33/33）。
+1. 软件升级完成后，重新执行 `npm test` 并更新 §4 结果（FR-13/18/26 后为 36/36）。
 2. 按 §6 完成 B-01～B-14 手工验收，补截图/录屏。
 3. 完成 §7 的性能、隐私、安全与可访问性记录。
 4. 更新 §5 状态与 §8 缺陷；生成 `软件测试文档-接力-v1.0.docx/.pdf`。

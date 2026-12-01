@@ -43,10 +43,10 @@ test('pipeline: import, extract, stats, and idempotent re-import', () => {
 });
 
 
-test('auto import routes sessions to their workspacePath', () => {
+test('auto import routes sessions to their workspacePath', async () => {
   const env = createEnv();
   try {
-    const result = new IngestService(env.store).importAuto({ adapter: new QoderAdapter(), roots: [env.qoderRoot] });
+    const result = await new IngestService(env.store).importAuto({ adapter: new QoderAdapter(), roots: [env.qoderRoot] });
     assert.ok(result.sessions >= 2);
     assert.ok(result.imported.every((item) => item.workspaceId !== env.workspace.id));
     const workspace = env.store.getWorkspaceByPath('/tmp/relay-demo');

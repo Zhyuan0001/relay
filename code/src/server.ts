@@ -11,16 +11,17 @@ import { RooCodeAdapter, ClineAdapter } from './infrastructure/adapters/roo.ts';
 import { GeminiAdapter } from './infrastructure/adapters/gemini.ts';
 import { DeepSeekHarnessAdapter } from './infrastructure/adapters/deepseek-harness.ts';
 import { AiderAdapter } from './infrastructure/adapters/aider.ts';
-import { catalog, autoSources } from './infrastructure/adapters/registry.ts';
+import { catalog, autoSources, type AutoSource } from './infrastructure/adapters/registry.ts';
 import { AntigravitySummaryAdapter } from './infrastructure/adapters/antigravity.ts';
 import { IngestService } from './application/ingest-service.ts';
 import { ExtractionService } from './application/extraction-service.ts';
 import { ProjectionService, summarizeProjection } from './application/projection-service.ts';
 import { ReviewService } from './application/review-service.ts';
-import { HandoffService } from './application/handoff-service.ts';
+import { BRIEF_FIELD_IDS, HandoffService } from './application/handoff-service.ts';
 import { TaskSuggestionService } from './application/task-suggestion-service.ts';
 import { ProjectProfileService } from './application/project-profile-service.ts';
 import { WorkspaceFilesService } from './application/workspace-files-service.ts';
+import { JobManager, type JobState } from './application/job-manager.ts';
 import { sanitizeJson } from './infrastructure/redactor.ts';
 import { CATEGORY_LABELS } from './domain/labels.ts';
 import type { AgentKind, Task } from './domain/types.ts';
@@ -34,6 +35,8 @@ export interface RelayServerOptions {
   demoRoot?: string;
   fixturesRoot?: string;
   watch?: boolean;
+  autoSources?: () => AutoSource[];
+  importJobHooks?: { beforeSource?: (source: AutoSource, index: number) => Promise<void> };
 }
 
 export interface RelayServer {
@@ -129,6 +132,8 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
   const projectionService = new ProjectionService(store);
   const profileService = new ProjectProfileService();
   const workspaceFilesService = new WorkspaceFilesService();
+  const importJobs = new JobManager();
+  const sourceProvider = options.autoSources ?? autoSources;
   const watchEnabled = options.watch ?? process.env.RELAY_WATCH !== '0';
   const watchers: FSWatcher[] = [];
   let autoTimer: ReturnType<typeof setTimeout> | undefined;
@@ -153,18 +158,19 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     return claimed;
   };
 
-  const autoImportAll = (fallbackWorkspaceId?: string) => {
+  const autoImportAll = async (fallbackWorkspaceId?: string) => {
     const ingest = new IngestService(store);
     const imported: Array<{ sessionId: string; agent: AgentKind; workspaceId: string; startedAt: string }> = [];
     const toExtract = new Set<string>();
-    const results = autoSources().map((source) => {
-      const result = ingest.importAuto(source, fallbackWorkspaceId);
+    const results: Array<{ id: string; name: string; result: Awaited<ReturnType<IngestService['importAuto']>> }> = [];
+    for (const source of sourceProvider()) {
+      const result = await ingest.importAuto(source, fallbackWorkspaceId);
       imported.push(...result.imported);
       for (const group of result.affected) {
         if (group.events > 0) toExtract.add(group.workspaceId);
       }
-      return { id: source.id, name: source.name, result };
-    });
+      results.push({ id: source.id, name: source.name, result });
+    }
     const extracted = [...toExtract].map((workspaceId) => ({
       workspaceId,
       result: new ExtractionService(store).extract(workspaceId),
@@ -172,14 +178,105 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     return { results, extracted, claimed: claimImported(imported) };
   };
 
+  const startImportJob = (fallbackWorkspaceId?: string): JobState => {
+    const running = importJobs.running('import');
+    if (running) return running;
+    const sources = sourceProvider();
+    const job = importJobs.create('import', sources.length);
+    setImmediate(async () => {
+      const ingest = new IngestService(store);
+      const imported: Array<{ sessionId: string; agent: AgentKind; workspaceId: string; startedAt: string }> = [];
+      const toExtract = new Set<string>();
+      const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+      const finish = (status: 'cancelled' | 'error', message: string) =>
+        importJobs.update(job.id, { status, message, finishedAt: new Date().toISOString() });
+      const settle = () => {
+        for (const workspaceId of toExtract) new ExtractionService(store).extract(workspaceId);
+        return claimImported(imported);
+      };
+      const finishPartial = (prefix: string, status: 'cancelled' | 'error' = 'cancelled') => {
+        try {
+          const claimed = settle();
+          finish(status, `${prefix}；已保留已导入部分并补齐提取/认领${claimed.length ? `（${claimed.length}）` : ''}`);
+        } catch (error) {
+          finish('error', `${prefix}；补齐提取失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+      };
+      try {
+        for (const [index, source] of sources.entries()) {
+          await options.importJobHooks?.beforeSource?.(source, index);
+          await yieldToLoop();
+          if (importJobs.isCancelled(job.id)) {
+            finishPartial('已取消');
+            return;
+          }
+          const result = await ingest.importAuto(source, fallbackWorkspaceId, {
+            shouldCancel: () => importJobs.isCancelled(job.id),
+            onProgress: ({ processed, total }) => {
+              const current = importJobs.get(job.id);
+              if (!current) return;
+              importJobs.update(job.id, { message: `${source.name}：${processed}/${total} 个文件` });
+            },
+          });
+          imported.push(...result.imported);
+          for (const group of result.affected) {
+            if (group.events > 0) toExtract.add(group.workspaceId);
+          }
+          const current = importJobs.get(job.id);
+          if (!current) return;
+          if (result.cancelled) {
+            importJobs.update(job.id, { events: current.events + result.events });
+            finishPartial('已取消');
+            return;
+          }
+          importJobs.update(job.id, {
+            completed: current.completed + 1,
+            events: current.events + result.events,
+            message: `已处理 ${source.name}`,
+          });
+        }
+        await yieldToLoop();
+        if (importJobs.isCancelled(job.id)) {
+          finishPartial('已取消');
+          return;
+        }
+        importJobs.update(job.id, { message: '正在提取候选…' });
+        for (const workspaceId of toExtract) {
+          await yieldToLoop();
+          if (importJobs.isCancelled(job.id)) {
+            finishPartial('已取消');
+            return;
+          }
+          new ExtractionService(store).extract(workspaceId);
+        }
+        const claimed = claimImported(imported);
+        const current = importJobs.get(job.id);
+        if (!current) return;
+        importJobs.update(job.id, {
+          status: 'done',
+          finishedAt: new Date().toISOString(),
+          message: `完成：${current.events} 个事件${claimed.length ? `，自动认领 ${claimed.length}` : ''}`,
+        });
+      } catch (error) {
+        try {
+          settle();
+        } catch {
+          // preserve the original import error
+        }
+        finish('error', error instanceof Error ? error.message : String(error));
+      }
+    });
+    return job;
+  };
+
   const scheduleAutoImport = (): void => {
     if (!watchEnabled) return;
     if (autoTimer) clearTimeout(autoTimer);
-    autoTimer = setTimeout(() => {
+    autoTimer = setTimeout(async () => {
       if (autoRunning) return;
       autoRunning = true;
       try {
-        const result = autoImportAll();
+        const result = await autoImportAll();
         const added = result.results.reduce((sum, item) => sum + item.result.events, 0);
         if (added > 0) console.log(`[relay-watch] imported ${added} events, extracted ${result.extracted.length} workspaces, claimed ${result.claimed.length}`);
       } catch (error) {
@@ -191,7 +288,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
   };
 
   if (watchEnabled) {
-    for (const source of autoSources()) {
+    for (const source of sourceProvider()) {
       for (const root of source.roots) {
         try {
           watchers.push(watchFs(root, { recursive: true }, scheduleAutoImport));
@@ -276,7 +373,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       if (method === 'GET' && pathname === '/api/meta') {
         sendJson(res, 200, {
           name: 'relay',
-          version: '0.3.0',
+          version: '1.0.0',
           agents: ['qoder', 'claude-code', 'antigravity'],
           watching: watchEnabled,
         });
@@ -360,7 +457,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         const workspaceId = String(body.workspaceId ?? '');
         const ingest = new IngestService(store);
         if (body.auto) {
-          sendJson(res, 200, autoImportAll(workspaceId || undefined));
+          sendJson(res, 200, await autoImportAll(workspaceId || undefined));
           return;
         }
         if (!store.getWorkspace(workspaceId)) throw new Error('workspace not found');
@@ -376,6 +473,28 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         if (body.antigravityRoot) results.push({ id: 'antigravity', result: ingest.import(workspaceId, [new AntigravitySummaryAdapter()], [resolve(expandHome(String(body.antigravityRoot)))]) });
         const imported = results.flatMap((item) => (item as { result: { imported?: Array<{ sessionId: string; agent: AgentKind; workspaceId: string; startedAt: string }> } }).result.imported ?? []);
         sendJson(res, 200, { results, claimed: claimImported(imported) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/import/jobs') {
+        const body = await readJson(req);
+        if (!body.auto) throw new Error('only auto import jobs are supported');
+        const job = startImportJob(body.workspaceId ? String(body.workspaceId) : undefined);
+        sendJson(res, 202, job);
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/import/job') {
+        const jobId = url.searchParams.get('jobId') ?? '';
+        const job = jobId ? importJobs.get(jobId) : importJobs.latest('import');
+        if (!job) throw new Error('import job not found');
+        sendJson(res, 200, job);
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/import/job/cancel') {
+        const body = await readJson(req);
+        const jobId = String(body.jobId ?? '');
+        const target = jobId ? importJobs.get(jobId) : importJobs.latest('import');
+        const cancelled = target ? importJobs.cancel(target.id) : false;
+        sendJson(res, 200, { cancelled, job: target ? importJobs.get(target.id) ?? null : null });
         return;
       }
       if (method === 'POST' && pathname === '/api/extract') {
@@ -400,6 +519,25 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         const body = await readJson(req);
         review.ignore(String(body.candidateId ?? ''));
         sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/review/batch') {
+        const body = await readJson(req);
+        const action = String(body.action ?? '');
+        if (action !== 'accept' && action !== 'ignore') throw new Error('action must be accept or ignore');
+        const candidateIds = Array.isArray(body.candidateIds)
+          ? body.candidateIds.map(String).filter(Boolean)
+          : [];
+        if (!candidateIds.length) throw new Error('candidateIds is required');
+        sendJson(res, 200, review.batch(candidateIds, action));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/review/merge') {
+        const body = await readJson(req);
+        const candidateId = String(body.candidateId ?? '');
+        const itemId = String(body.itemId ?? '');
+        if (!candidateId || !itemId) throw new Error('candidateId and itemId are required');
+        sendJson(res, 200, review.merge(candidateId, itemId));
         return;
       }
       if (method === 'GET' && pathname === '/api/dossier') {
@@ -553,7 +691,11 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       }
       if (method === 'GET' && pathname === '/api/stats') {
         const workspaceId = url.searchParams.get('workspaceId') ?? '';
-        sendJson(res, 200, store.stats(workspaceId));
+        const daysParam = url.searchParams.get('days') ?? 'all';
+        const days = daysParam === 'all' ? 0 : Number(daysParam);
+        if (!Number.isFinite(days) || days < 0) throw new Error('days must be a non-negative number or all');
+        const since = days > 0 ? new Date(Date.now() - days * 86400000).toISOString() : undefined;
+        sendJson(res, 200, { ...store.stats(workspaceId, since), days: days || 'all' });
         return;
       }
       if (method === 'GET' && pathname === '/api/tasks') {
@@ -674,7 +816,13 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         const taskId = String(body.taskId ?? '');
         const targetAgent = String(body.targetAgent ?? 'antigravity') as AgentKind;
         const brief = body.brief !== undefined ? String(body.brief) : undefined;
-        sendJson(res, 200, handoffService.preview(taskId, targetAgent, brief !== undefined ? { brief } : {}));
+        const fields = Array.isArray(body.fields)
+          ? body.fields.map(String).filter((field) => BRIEF_FIELD_IDS.includes(field))
+          : undefined;
+        const options: { brief?: string; fields?: string[] } = {};
+        if (brief !== undefined) options.brief = brief;
+        if (fields !== undefined) options.fields = fields;
+        sendJson(res, 200, handoffService.preview(taskId, targetAgent, options));
         return;
       }
       if (method === 'POST' && pathname === '/api/handoff') {
@@ -682,8 +830,56 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         const taskId = String(body.taskId ?? '');
         const targetAgent = String(body.targetAgent ?? 'antigravity') as AgentKind;
         const brief = body.brief !== undefined ? String(body.brief) : undefined;
-        const result = handoffService.write(taskId, targetAgent, brief !== undefined ? { brief } : {});
+        const fields = Array.isArray(body.fields)
+          ? body.fields.map(String).filter((field) => BRIEF_FIELD_IDS.includes(field))
+          : undefined;
+        const options: { brief?: string; fields?: string[] } = {};
+        if (brief !== undefined) options.brief = brief;
+        if (fields !== undefined) options.fields = fields;
+        const result = handoffService.write(taskId, targetAgent, options);
         sendJson(res, 200, result);
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/handoff/export') {
+        const taskId = url.searchParams.get('taskId') ?? '';
+        const task = store.getTask(taskId);
+        if (!task) throw new Error('task not found');
+        const targetAgent = (url.searchParams.get('targetAgent') ?? 'antigravity') as AgentKind;
+        const fieldsParam = url.searchParams.get('fields');
+        const fields = fieldsParam
+          ? fieldsParam
+              .split(',')
+              .map((field) => field.trim())
+              .filter((field) => BRIEF_FIELD_IDS.includes(field))
+          : undefined;
+        const brief = handoffService.buildBrief(taskId, targetAgent, fields);
+        const workspace = store.getWorkspace(task.workspaceId);
+        const handoffs = store.listHandoffs().filter((handoff) => handoff.taskId === taskId);
+        const workspaceRoot = workspace?.rootPath;
+        const relativePath = (value: string): string =>
+          workspaceRoot && value.startsWith(`${workspaceRoot}${sep}`) ? value.slice(workspaceRoot.length + 1) : value;
+        const sessionIds = new Set(store.listTaskSessionIds(taskId));
+        const sessions = store.listSessions(task.workspaceId).filter((session) => sessionIds.has(session.id));
+        const payload = sanitizeJson({
+          version: '1.0',
+          exportedAt: new Date().toISOString(),
+          task,
+          targetAgent,
+          fields: fields ?? null,
+          brief: brief.text,
+          tokens: brief.tokens,
+          workspace: workspace
+            ? { name: workspace.name, gitRemote: workspace.gitRemote, rootPath: '<workspace>' }
+            : null,
+          dossier: store.listDossier(task.workspaceId).map((item) => ({ ...item, versions: review.versions(item.id) })),
+          candidates: store.listAllCandidates(task.workspaceId),
+          handoffs: handoffs.map((handoff) => ({
+            ...handoff,
+            files: handoff.files?.map((file) => ({ ...file, path: relativePath(file.path) })),
+          })),
+          sessions,
+        }).value;
+        sendJson(res, 200, payload);
         return;
       }
       if (method === 'POST' && pathname === '/api/handoff/claim') {

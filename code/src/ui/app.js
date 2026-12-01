@@ -51,6 +51,19 @@ const AGENT_LABELS = {
   unknown: '通用',
 };
 
+const HANDOFF_FIELD_LABELS = {
+  task: '当前任务',
+  status: '当前状态',
+  decisions: '已确认决策',
+  failures: '失败尝试',
+  environment: '环境',
+  next: '下一步',
+  acceptance: '验收条件',
+  evidence: '证据',
+};
+const HANDOFF_MANDATORY_FIELDS = new Set(['task', 'status', 'decisions', 'failures', 'environment', 'next']);
+const HANDOFF_FIELDS = Object.keys(HANDOFF_FIELD_LABELS);
+
 const THEME_KEY = 'relay.theme';
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -97,8 +110,11 @@ const state = {
   workspaceId: localStorage.getItem('relay.workspaceId') ?? null,
   view: 'overview',
   stats: null,
+  statsDays: Number(localStorage.getItem('relay.statsDays') ?? 0) || 0,
+  onboardingDismissed: localStorage.getItem('relay.onboardingDismissed') === '1',
   sessions: [],
   inbox: [],
+  selectedCandidates: new Set(),
   dossier: [],
   tasks: [],
   taskSuggestions: [],
@@ -106,6 +122,7 @@ const state = {
   brief: null,
   handoff: null,
   handoffPreview: null,
+  handoffFields: [...HANDOFF_FIELDS],
   taskContext: null,
   continuePlan: null,
   selectedTaskId: null,
@@ -129,6 +146,9 @@ const state = {
   auditEntries: [],
   workspaceFiles: null,
   dataInfo: null,
+  importJob: null,
+  importTimer: null,
+  importPollId: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -225,7 +245,7 @@ async function refresh() {
   const id = encodeURIComponent(state.workspaceId);
   const [stats, sessions, inbox, dossier, tasks, events, sessionIndex, catalog, sessionOverview, projectProfile, auditEntries, dataInfo] =
     await Promise.all([
-      api(`/api/stats?workspaceId=${id}`),
+      api(`/api/stats?workspaceId=${id}&days=${state.statsDays || 'all'}`),
       api(`/api/sessions?workspaceId=${id}`),
       api(`/api/inbox?workspaceId=${id}`),
       api(`/api/dossier?workspaceId=${id}`),
@@ -241,6 +261,8 @@ async function refresh() {
   state.stats = stats;
   state.sessions = sessions;
   state.inbox = inbox;
+  const inboxIds = new Set(inbox.map((candidate) => candidate.id));
+  for (const id of [...state.selectedCandidates]) if (!inboxIds.has(id)) state.selectedCandidates.delete(id);
   state.dossier = dossier;
   state.tasks = tasks;
   state.events = events;
@@ -278,6 +300,28 @@ function emptyState(title, detail, action = '') {
   return `<div class="card empty"><b>${esc(title)}</b><p>${esc(detail)}</p>${action}</div>`;
 }
 
+function onboardingCard() {
+  if (state.onboardingDismissed) return '';
+  const hasWorkspace = Boolean(currentWorkspace());
+  const hasSessions = state.sessions.length > 0;
+  const hasDossier = state.dossier.length > 0;
+  const step = (done, number, title, detail, action) =>
+    `<div class="onboarding-step ${done ? 'done' : ''}">
+      <b>${done ? '✓' : number}</b>
+      <div><strong>${esc(title)}</strong><p>${esc(detail)}</p></div>
+      ${action}
+    </div>`;
+  return `<div class="card onboarding">
+    <div class="list-head">
+      <div><h2>三步开始</h2><p class="hint">首次使用按顺序完成；随时可以隐藏，之后从概览重新打开。</p></div>
+      <button class="btn small ghost" data-action="dismiss-onboarding">隐藏引导</button>
+    </div>
+    ${step(hasWorkspace, 1, '注册或加载工作区', '加载演示数据，或注册一个本地项目目录。', hasWorkspace ? '' : '<button class="btn small primary" data-action="demo">加载演示</button>')}
+    ${step(hasSessions, 2, '导入 Agent 会话', '扫描本机 harness 日志；只读、脱敏后入库。', hasSessions ? '' : '<button class="btn small" data-action="start-auto-import">扫描导入</button>')}
+    ${step(hasDossier, 3, '审核并生成交接', '在收件箱采纳候选，再到任务与交接预览交接。', hasDossier ? '' : '<button class="btn small" data-action="nav" data-view="inbox">去审核</button>')}
+  </div>`;
+}
+
 function renderOverview() {
   const workspace = currentWorkspace();
   if (!workspace) {
@@ -289,6 +333,7 @@ function renderOverview() {
           <button class="btn primary" data-action="demo">加载演示数据</button>
         </div>
       </div>
+      ${onboardingCard()}
       ${importCard()}
     `;
     return;
@@ -296,6 +341,22 @@ function renderOverview() {
   const stats = state.stats ?? {};
   const recent = state.sessions.slice(-5).reverse();
   $('#view-overview').innerHTML = `
+    ${onboardingCard()}
+    <div class="stats-range">
+      <span class="hint">统计范围</span>
+      ${[
+        [7, '7 天'],
+        [30, '30 天'],
+        [90, '90 天'],
+        [0, '全部'],
+      ]
+        .map(
+          ([days, label]) =>
+            `<button class="btn small ${state.statsDays === days ? 'primary' : 'ghost'}" data-action="set-stats-range" data-days="${days}">${label}</button>`,
+        )
+        .join('')}
+      ${state.onboardingDismissed ? '<button class="btn small ghost" data-action="show-onboarding">新手引导</button>' : ''}
+    </div>
     <div class="kpis">
       <div class="kpi"><b>${stats.sessions ?? 0}</b><span>会话</span><small>${esc(agentSummary(stats.sessionsByAgent))}</small></div>
       <div class="kpi"><b>${stats.events ?? 0}</b><span>事件</span><small>工具调用 ${stats.toolCalls ?? 0} 次</small></div>
@@ -400,17 +461,80 @@ async function openPath(target) {
   await copyText(target, '浏览器模式无法打开目录，路径已复制');
 }
 
-async function exportDossier() {
-  if (!state.workspaceId) return;
-  const data = await api(`/api/export?workspaceId=${encodeURIComponent(state.workspaceId)}`);
+function downloadJson(data, filename) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = `relay-export-${new Date().toISOString().slice(0, 10)}.json`;
+  anchor.download = filename;
   anchor.click();
   URL.revokeObjectURL(url);
+}
+
+async function exportDossier() {
+  if (!state.workspaceId) return;
+  const data = await api(`/api/export?workspaceId=${encodeURIComponent(state.workspaceId)}`);
+  downloadJson(data, `relay-export-${new Date().toISOString().slice(0, 10)}.json`);
   toast('已导出脱敏档案 JSON');
+}
+
+async function exportHandoffJson() {
+  if (!state.selectedTaskId) throw new Error('先选择任务');
+  const agent = $('#target-agent')?.value ?? state.selectedAgent;
+  const fields = encodeURIComponent(state.handoffFields.join(','));
+  const data = await api(
+    `/api/handoff/export?taskId=${encodeURIComponent(state.selectedTaskId)}&targetAgent=${encodeURIComponent(agent)}&fields=${fields}`,
+  );
+  downloadJson(data, `relay-handoff-${new Date().toISOString().slice(0, 10)}.json`);
+  toast('已导出脱敏交接 JSON');
+}
+
+function handoffDraftDirty() {
+  const editor = $('#brief-editor');
+  return Boolean(editor && state.handoffPreview && editor.value.trim() !== state.handoffPreview.brief.trim());
+}
+
+function confirmHandoffRegenerate() {
+  return !handoffDraftDirty() || window.confirm('重新生成简报会丢弃当前编辑，是否继续？');
+}
+
+async function requestHandoffPreview(skipConfirm = false) {
+  if (!state.selectedTaskId) throw new Error('先选择任务');
+  if (!skipConfirm && !confirmHandoffRegenerate()) return false;
+  const agent = $('#target-agent')?.value ?? state.selectedAgent ?? 'antigravity';
+  state.selectedAgent = agent;
+  const preview = await api('/api/handoff/preview', {
+    method: 'POST',
+    body: JSON.stringify({ taskId: state.selectedTaskId, targetAgent: agent, fields: state.handoffFields }),
+  });
+  state.handoffPreview = preview;
+  renderHandoff();
+  toast('预览已生成，确认后写入');
+  return true;
+}
+
+function importJobStatusLabel(job) {
+  if (job.status === 'running') return job.cancelRequested ? '取消中…' : '导入中';
+  if (job.status === 'done') return '已完成';
+  if (job.status === 'cancelled') return '已取消';
+  return '失败';
+}
+
+function importJobPercent(job) {
+  return job.total ? Math.round((job.completed / job.total) * 100) : job.status === 'running' ? 5 : 100;
+}
+
+function importJobCard() {
+  const job = state.importJob;
+  if (!job) return '';
+  const percent = importJobPercent(job);
+  return `
+    <div class="import-job" id="import-job-card">
+      <div class="row"><b id="import-job-status">${importJobStatusLabel(job)}</b><span class="hint" id="import-job-count">${job.completed}/${job.total} 来源 · ${job.events} 事件</span></div>
+      <div class="progress" id="import-job-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><i id="import-job-bar" style="width:${percent}%"></i></div>
+      <p class="hint" id="import-job-message">${esc(job.message)}</p>
+      <div id="import-job-actions">${job.status === 'running' ? `<button class="btn small" data-action="cancel-import" ${job.cancelRequested ? 'disabled' : ''}>取消导入</button>` : ''}</div>
+    </div>`;
 }
 
 function importCard() {
@@ -418,8 +542,9 @@ function importCard() {
     <div class="card">
       <h2>接入与导入</h2>
       <p class="hint">日志只读、入库前脱敏。优先扫描本机已安装的 harness；演示数据不会写入真实项目。</p>
+      <div id="import-job-slot">${importJobCard()}</div>
       <div class="row" style="margin-bottom:10px">
-        <button class="btn primary" data-action="auto-import">扫描并导入已安装 Agent</button>
+        <button class="btn primary" data-action="start-auto-import" ${state.importJob?.status === 'running' ? 'disabled' : ''}>扫描并导入已安装 Agent</button>
       </div>
       <div class="field"><label>注册工作区（本地目录）</label>
         <div class="row"><input id="register-path" placeholder="/path/to/project" style="flex:1" />
@@ -451,22 +576,55 @@ function renderInbox() {
     $('#view-inbox').innerHTML = emptyState('收件箱是空的', '导入会话后点击「重新提取候选」，或所有候选都已处理。');
     return;
   }
+  const categories = [...new Set(state.inbox.map((candidate) => candidate.category))].sort();
+  const agents = [...new Set(state.inbox.flatMap((candidate) => candidate.agents ?? []))].sort();
+  const dossierOptions = state.dossier
+    .map(
+      (item) =>
+        `<option value="${esc(item.id)}">${esc(categoryLabel(item.category))}：${esc(item.statement.slice(0, 36))}</option>`,
+    )
+    .join('');
+  const selectedCount = state.selectedCandidates.size;
   $('#view-inbox').innerHTML = `<div class="card">
     <div class="list-head">
       <h2>待审候选 · ${state.inbox.length}</h2>
-      <input class="list-search" data-filter-row="inbox" placeholder="筛选候选（陈述/类别）" aria-label="筛选候选" />
+      <input class="list-search" data-filter-row="inbox" placeholder="筛选候选（陈述/类别/来源）" aria-label="筛选候选" />
+    </div>
+    <div class="inbox-filters">
+      <select id="inbox-category" data-inbox-filter="category" aria-label="按类别筛选"><option value="">全部类别</option>${categories
+        .map((category) => `<option value="${esc(category)}">${esc(categoryLabel(category))}</option>`)
+        .join('')}</select>
+      <select id="inbox-confidence" data-inbox-filter="confidence" aria-label="按置信度筛选">
+        <option value="">全部置信度</option><option value="high">≥80%</option><option value="mid">60–80%</option><option value="low">&lt;60%</option>
+      </select>
+      <select id="inbox-agent" data-inbox-filter="agent" aria-label="按来源 agent 筛选"><option value="">全部来源</option>${agents
+        .map((agent) => `<option value="${esc(agent)}">${esc(agentLabel(agent))}</option>`)
+        .join('')}</select>
+    </div>
+    <div class="inbox-batch">
+      <label><input type="checkbox" id="inbox-select-all" ${selectedCount && selectedCount === state.inbox.length ? 'checked' : ''} /> 全选</label>
+      <span class="hint" id="inbox-batch-count">已选 ${selectedCount}</span>
+      <button class="btn small" data-action="batch-accept" ${selectedCount ? '' : 'disabled'}>批量采纳</button>
+      <button class="btn small ghost" data-action="batch-ignore" ${selectedCount ? '' : 'disabled'}>批量忽略</button>
     </div>
     <div>
       ${state.inbox
-        .map(
-          (candidate) => `
-        <div class="candidate" data-filter-item="inbox" data-search="${esc(
-          `${candidate.statement} ${categoryLabel(candidate.category)} ${candidate.status}`.toLowerCase(),
+        .map((candidate) => {
+          const agentsCsv = (candidate.agents ?? []).join(',');
+          const selected = state.selectedCandidates.has(candidate.id);
+          return `
+        <div class="candidate" data-filter-item="inbox" data-category="${esc(candidate.category)}" data-confidence="${candidate.confidence}" data-agents="${esc(agentsCsv)}" data-search="${esc(
+          `${candidate.statement} ${categoryLabel(candidate.category)} ${candidate.status} ${agentsCsv}`
+            .toLowerCase(),
         )}">
           <div>
-            <div class="row"><span class="chip ${candidate.category}">${esc(categoryLabel(candidate.category))}</span>
+            <div class="row">
+              <label class="candidate-pick"><input type="checkbox" data-action="toggle-candidate" data-id="${esc(candidate.id)}" ${selected ? 'checked' : ''} /> 选择</label>
+              <span class="chip ${candidate.category}">${esc(categoryLabel(candidate.category))}</span>
               <span class="chip pending">${esc(candidate.status)}</span>
-              ${candidate.signal === 'behavior' ? '<span class="chip banned" title="弱信号：跨会话重复、至少两会话未检出纠偏；不代表已确认">弱信号</span>' : candidate.signal === 'explicit' ? '<span class="chip command">显式</span>' : ''}</div>
+              ${candidate.signal === 'behavior' ? '<span class="chip banned" title="弱信号：跨会话重复、至少两会话未检出纠偏；不代表已确认">弱信号</span>' : candidate.signal === 'explicit' ? '<span class="chip command">显式</span>' : ''}
+              ${agentsCsv ? `<span class="hint">${esc(agentsCsv.split(',').map(agentLabel).join(' / '))}</span>` : ''}
+            </div>
             <div class="statement">${esc(candidate.statement)}</div>
             <div class="meta"><button class="btn small ghost" data-action="show-evidence" data-ids="${esc(candidate.evidenceEventIds.join(','))}" data-title="${esc(candidate.statement)}">证据 ${candidate.evidenceEventIds.length} 条</button>
               <span class="conf"><i style="width:${Math.round(candidate.confidence * 100)}%"></i></span>
@@ -476,13 +634,49 @@ function renderInbox() {
             <button class="btn small primary" data-action="accept" data-id="${esc(candidate.id)}" data-statement="${esc(candidate.statement)}">采纳</button>
             <button class="btn small" data-action="edit" data-id="${esc(candidate.id)}" data-statement="${esc(candidate.statement)}">改写</button>
             <button class="btn small ghost" data-action="ignore" data-id="${esc(candidate.id)}">忽略</button>
+            <select class="merge-select" data-merge-target="${esc(candidate.id)}" aria-label="合并目标档案" ${dossierOptions ? '' : 'disabled'}>${dossierOptions || '<option>档案为空</option>'}</select>
+            <button class="btn small" data-action="merge" data-id="${esc(candidate.id)}" ${dossierOptions ? '' : 'disabled'}>合并</button>
           </div>
-        </div>`,
-        )
+        </div>`;
+        })
         .join('')}
     </div>
   </div>
   ${evidenceCard()}`;
+}
+
+function applyInboxFilters() {
+  const category = $('#inbox-category')?.value ?? '';
+  const confidence = $('#inbox-confidence')?.value ?? '';
+  const agent = $('#inbox-agent')?.value ?? '';
+  const term = document.querySelector('.list-search[data-filter-row="inbox"]')?.value?.trim().toLowerCase() ?? '';
+  document.querySelectorAll('[data-filter-item="inbox"]').forEach((item) => {
+    const value = Number(item.dataset.confidence ?? 0);
+    const confidenceOk =
+      !confidence ||
+      (confidence === 'high' && value >= 0.8) ||
+      (confidence === 'mid' && value >= 0.6 && value < 0.8) ||
+      (confidence === 'low' && value < 0.6);
+    const agentOk = !agent || (item.dataset.agents ?? '').split(',').includes(agent);
+    const categoryOk = !category || item.dataset.category === category;
+    const termOk = !term || (item.dataset.search ?? '').includes(term);
+    item.classList.toggle('hidden', !(categoryOk && confidenceOk && agentOk && termOk));
+  });
+}
+
+function refreshInboxSelectionUi() {
+  const count = state.selectedCandidates.size;
+  const countNode = $('#inbox-batch-count');
+  if (countNode) countNode.textContent = `已选 ${count}`;
+  document.querySelectorAll('[data-action="batch-accept"], [data-action="batch-ignore"]').forEach((button) => {
+    button.disabled = count === 0;
+  });
+  const all = $('#inbox-select-all');
+  if (all) all.checked = count > 0 && count === state.inbox.length;
+}
+
+function selectedCandidateIds() {
+  return [...state.selectedCandidates];
 }
 
 function evidenceCard() {
@@ -993,8 +1187,17 @@ function handoffPreviewCard(preview) {
       </div>`,
     )
     .join('');
+  const fieldControls = HANDOFF_FIELDS.map((field) => {
+    const mandatory = HANDOFF_MANDATORY_FIELDS.has(field);
+    const checked = mandatory || state.handoffFields.includes(field);
+    return `<label class="check-chip ${mandatory ? 'locked' : ''}">
+      <input type="checkbox" data-action="toggle-handoff-field" data-field="${field}" ${checked ? 'checked' : ''} ${mandatory ? 'disabled' : ''} />
+      ${esc(HANDOFF_FIELD_LABELS[field])}
+    </label>`;
+  }).join('');
   return `<div class="handoff-preview">
     <div class="list-head"><h3>交接预览</h3><span class="hint">${preview.tokens} tokens · ${esc(agentLabel(preview.targetAgent))}</span></div>
+    <div class="handoff-fields"><span class="hint">简报字段（必选项固定）</span><div class="row">${fieldControls}</div></div>
     <div class="field"><label>交接简报（可编辑）</label><textarea id="brief-editor" class="brief-editor">${esc(preview.brief)}</textarea></div>
     ${preview.conflicts.length ? `<p class="hint" style="color:var(--danger)">检测到受管块冲突，请先处理：${preview.conflicts.map((item) => esc(item.path)).join('、')}</p>` : ''}
     <div class="file-plans">${files}</div>
@@ -1096,7 +1299,10 @@ function renderHandoff() {
               ${['antigravity', 'claude-code', 'codex', 'qoder'].map((agent) => `<option value="${agent}" ${state.selectedAgent === agent ? 'selected' : ''}>${esc(agentLabel(agent))}</option>`).join('')}
             </select>
           </div>
-          <button class="btn primary" data-action="preview-handoff">预览交接</button>
+          <div class="row">
+            <button class="btn primary" data-action="preview-handoff">预览交接</button>
+            <button class="btn small" data-action="export-handoff-json">导出交接 JSON</button>
+          </div>
           <p class="hint" style="margin-top:8px">先预览简报与受管块 diff；确认后才写入 AGENTS.md / CLAUDE.md / HANDOFF.md，块外内容不改。</p>
           <div class="row" style="margin-top:8px">
             <button class="btn" data-action="continue-task">继续任务（复制命令 + 上下文）</button>
@@ -1180,6 +1386,67 @@ function renderSearchResults() {
   $('#search-results').classList.remove('hidden');
 }
 
+function updateImportJobSlot(previous = null) {
+  const slot = $('#import-job-slot');
+  const job = state.importJob;
+  if (slot) {
+    const card = $('#import-job-card');
+    const rebuild = !job || !card || !previous || previous.id !== job.id || previous.status !== job.status || previous.cancelRequested !== job.cancelRequested;
+    if (rebuild) {
+      slot.innerHTML = importJobCard();
+    } else {
+      const percent = importJobPercent(job);
+      $('#import-job-status').textContent = importJobStatusLabel(job);
+      $('#import-job-count').textContent = `${job.completed}/${job.total} 来源 · ${job.events} 事件`;
+      $('#import-job-progress')?.setAttribute('aria-valuenow', String(percent));
+      const bar = $('#import-job-bar');
+      if (bar) bar.style.width = `${percent}%`;
+      const message = $('#import-job-message');
+      if (message) message.textContent = job.message;
+    }
+  }
+  const start = document.querySelector('[data-action="start-auto-import"]');
+  if (start) start.disabled = job?.status === 'running';
+}
+
+function pollImportJob(jobId) {
+  clearTimeout(state.importTimer);
+  state.importTimer = null;
+  state.importPollId = jobId;
+  const tick = async () => {
+    if (state.importPollId !== jobId) return;
+    try {
+      const job = await api(`/api/import/job?jobId=${encodeURIComponent(jobId)}`);
+      if (state.importPollId !== jobId) return;
+      const previous = state.importJob;
+      state.importJob = job;
+      if (job.status !== 'running') {
+        state.importTimer = null;
+        state.importPollId = null;
+        await loadWorkspaces();
+        if (!state.workspaceId && state.workspaces.length) state.workspaceId = state.workspaces[0].id;
+        await refresh();
+        const message =
+          job.status === 'done'
+            ? `扫描完成：${job.events} 个事件`
+            : job.status === 'cancelled'
+              ? '导入已取消，已导入部分保留'
+              : `导入失败：${job.message}`;
+        toast(message, job.status === 'error' ? 'error' : 'ok');
+        return;
+      }
+      updateImportJobSlot(previous);
+      state.importTimer = setTimeout(tick, 300);
+    } catch (error) {
+      if (state.importPollId !== jobId) return;
+      state.importTimer = null;
+      state.importPollId = null;
+      toast(error instanceof Error ? error.message : String(error), 'error');
+    }
+  };
+  state.importTimer = setTimeout(tick, 300);
+}
+
 async function seedDemo() {
   const result = await api('/api/demo', { method: 'POST' });
   await loadWorkspaces();
@@ -1191,6 +1458,29 @@ async function seedDemo() {
 
 async function onAction(action, element) {
   if (action === 'demo') return seedDemo();
+  if (action === 'dismiss-onboarding') {
+    state.onboardingDismissed = true;
+    localStorage.setItem('relay.onboardingDismissed', '1');
+    renderOverview();
+    return;
+  }
+  if (action === 'show-onboarding') {
+    state.onboardingDismissed = false;
+    localStorage.removeItem('relay.onboardingDismissed');
+    renderOverview();
+    return;
+  }
+  if (action === 'set-stats-range') {
+    state.statsDays = Number(element.dataset.days ?? 0);
+    localStorage.setItem('relay.statsDays', String(state.statsDays));
+    if (state.workspaceId) {
+      const id = encodeURIComponent(state.workspaceId);
+      state.stats = await api(`/api/stats?workspaceId=${id}&days=${state.statsDays || 'all'}`);
+    }
+    renderOverview();
+    toast(state.statsDays ? `统计范围：最近 ${state.statsDays} 天` : '统计范围：全部');
+    return;
+  }
   if (action === 'select-workspace') {
     state.workspaceId = element.dataset.id ?? null;
     localStorage.setItem('relay.workspaceId', state.workspaceId ?? '');
@@ -1207,6 +1497,7 @@ async function onAction(action, element) {
     state.brief = null;
     state.handoff = null;
     state.handoffPreview = null;
+    state.handoffFields = [...HANDOFF_FIELDS];
     await loadWorkspaces();
     await refresh();
     return;
@@ -1527,26 +1818,28 @@ async function onAction(action, element) {
     toast(`提取完成：${result.candidates} 个候选`);
     return;
   }
-  if (action === 'auto-import') {
-    const result = await api('/api/import', {
+  if (action === 'start-auto-import' || action === 'auto-import') {
+    if (state.importJob?.status === 'running') return;
+    const job = await api('/api/import/jobs', {
       method: 'POST',
       body: JSON.stringify({ workspaceId: state.workspaceId || undefined, auto: true }),
     });
-    await loadWorkspaces();
-    if (!state.workspaceId && state.workspaces.length) state.workspaceId = state.workspaces[0].id;
-    await refresh();
-    const totals = (result.results ?? []).reduce(
-      (sum, item) => ({
-        sessions: sum.sessions + (item.result?.sessions ?? 0),
-        events: sum.events + (item.result?.events ?? 0),
-      }),
-      { sessions: 0, events: 0 },
-    );
-    const workspaces = new Set(
-      (result.results ?? []).flatMap((item) => (item.result?.affected ?? []).map((entry) => entry.workspaceId)),
-    );
-    const claimed = result.claimed?.length ?? 0;
-    toast(`扫描完成：${result.results?.length ?? 0} 个 harness，${workspaces.size} 个工作区，${totals.events} 事件${claimed ? `，自动认领 ${claimed}` : ''}`);
+    state.importJob = job;
+    updateImportJobSlot(null);
+    pollImportJob(job.id);
+    toast(job.status === 'running' ? '已开始扫描本机 Agent 日志' : '扫描任务已结束');
+    return;
+  }
+  if (action === 'cancel-import') {
+    if (!state.importJob) return;
+    const previous = state.importJob;
+    const result = await api('/api/import/job/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ jobId: state.importJob.id }),
+    });
+    if (result.job) state.importJob = result.job;
+    updateImportJobSlot(previous);
+    toast(result.cancelled ? '正在取消导入…' : '当前任务不能取消');
     return;
   }
   if (action === 'import') {
@@ -1586,6 +1879,42 @@ async function onAction(action, element) {
     await api('/api/review/ignore', { method: 'POST', body: JSON.stringify({ candidateId: element.dataset.id }) });
     await refresh();
     toast('已忽略');
+    return;
+  }
+  if (action === 'toggle-candidate') {
+    const id = element.dataset.id;
+    if (!id) return;
+    if (state.selectedCandidates.has(id)) state.selectedCandidates.delete(id);
+    else state.selectedCandidates.add(id);
+    element.checked = state.selectedCandidates.has(id);
+    refreshInboxSelectionUi();
+    return;
+  }
+  if (action === 'batch-accept' || action === 'batch-ignore') {
+    const ids = selectedCandidateIds();
+    if (!ids.length) throw new Error('先选择候选');
+    const mode = action === 'batch-accept' ? 'accept' : 'ignore';
+    const verb = mode === 'accept' ? '采纳' : '忽略';
+    if (!window.confirm(`确认批量${verb} ${ids.length} 条候选？`)) return;
+    const result = await api('/api/review/batch', {
+      method: 'POST',
+      body: JSON.stringify({ action: mode, candidateIds: ids }),
+    });
+    state.selectedCandidates.clear();
+    await refresh();
+    toast(`批量${verb} ${result.processed} 条${result.failed.length ? `，失败 ${result.failed.length} 条` : ''}`);
+    return;
+  }
+  if (action === 'merge') {
+    const id = element.dataset.id;
+    const target = element.closest('.candidate')?.querySelector('[data-merge-target]')?.value;
+    if (!id || !target) throw new Error('先选择合并目标档案');
+    const result = await api('/api/review/merge', {
+      method: 'POST',
+      body: JSON.stringify({ candidateId: id, itemId: target }),
+    });
+    await refresh();
+    toast(`已合并为版本 v${result.version.versionNo}`);
     return;
   }
   if (action === 'scan-task-suggestions') {
@@ -1651,23 +1980,28 @@ async function onAction(action, element) {
     state.brief = null;
     state.handoff = null;
     state.handoffPreview = null;
+    state.handoffFields = [...HANDOFF_FIELDS];
     state.taskContext = null;
     state.continuePlan = null;
     render();
     return;
   }
   if (action === 'preview-handoff') {
-    const agent = $('#target-agent')?.value ?? 'antigravity';
-    state.selectedAgent = agent;
-    const preview = await api('/api/handoff/preview', {
-      method: 'POST',
-      body: JSON.stringify({ taskId: state.selectedTaskId, targetAgent: agent }),
-    });
-    state.handoffPreview = preview;
-    state.brief = null;
-    state.handoff = null;
-    renderHandoff();
-    toast('预览已生成，确认后写入');
+    await requestHandoffPreview();
+    return;
+  }
+  if (action === 'toggle-handoff-field') {
+    const field = element.dataset.field;
+    if (!field || HANDOFF_MANDATORY_FIELDS.has(field)) return;
+    if (!confirmHandoffRegenerate()) return;
+    state.handoffFields = state.handoffFields.includes(field)
+      ? state.handoffFields.filter((item) => item !== field)
+      : [...state.handoffFields, field];
+    await requestHandoffPreview(true);
+    return;
+  }
+  if (action === 'export-handoff-json') {
+    await exportHandoffJson();
     return;
   }
   if (action === 'confirm-handoff') {
@@ -1794,6 +2128,10 @@ document.addEventListener('input', (event) => {
   const input = event.target;
   if (input.matches('.list-search')) {
     const group = input.dataset.filterRow;
+    if (group === 'inbox') {
+      applyInboxFilters();
+      return;
+    }
     const term = input.value.trim().toLowerCase();
     document.querySelectorAll(`[data-filter-item="${group}"]`).forEach((item) => {
       item.classList.toggle('hidden', Boolean(term) && !(item.dataset.search ?? '').includes(term));
@@ -1806,6 +2144,22 @@ document.addEventListener('input', (event) => {
     }
   }
   if (input.id === 'global-search' && !input.value.trim()) hideSearch();
+});
+document.addEventListener('change', (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  if (target.matches('[data-inbox-filter]')) {
+    applyInboxFilters();
+    return;
+  }
+  if (target.id === 'inbox-select-all') {
+    const checked = target.checked;
+    state.selectedCandidates = new Set(checked ? state.inbox.map((candidate) => candidate.id) : []);
+    document.querySelectorAll('[data-action="toggle-candidate"]').forEach((input) => {
+      input.checked = checked;
+    });
+    refreshInboxSelectionUi();
+  }
 });
 document.addEventListener('keydown', (event) => {
   if (event.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName ?? '')) {
@@ -1825,6 +2179,12 @@ document.querySelectorAll('.nav button').forEach((button) => {
   try {
     await loadWorkspaces();
     await refresh();
+    const job = await api('/api/import/job').catch(() => null);
+    if (job?.status === 'running') {
+      state.importJob = job;
+      updateImportJobSlot(null);
+      pollImportJob(job.id);
+    }
   } catch (error) {
     toast(error instanceof Error ? error.message : String(error), 'error');
   }

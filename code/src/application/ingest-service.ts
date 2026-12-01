@@ -26,6 +26,12 @@ export interface ImportResult {
 
 export interface AutoImportResult extends ImportResult {
   affected: Array<{ workspaceId: string; name: string; sessions: number; events: number }>;
+  cancelled?: boolean;
+}
+
+export interface AutoImportOptions {
+  shouldCancel?: () => boolean;
+  onProgress?: (progress: { file: string; processed: number; total: number }) => void;
 }
 
 const AUTO_SCOPE = '__auto__';
@@ -99,7 +105,11 @@ export class IngestService {
     return result;
   }
 
-  importAuto(source: { adapter: LogAdapter; roots: string[] }, fallbackWorkspaceId?: string): AutoImportResult {
+  async importAuto(
+    source: { adapter: LogAdapter; roots: string[] },
+    fallbackWorkspaceId?: string,
+    options: AutoImportOptions = {},
+  ): Promise<AutoImportResult> {
     const result: AutoImportResult = {
       sources: 0,
       sessions: 0,
@@ -111,51 +121,60 @@ export class IngestService {
       affected: [],
     };
     const affected = new Map<string, { workspaceId: string; name: string; sessions: number; events: number }>();
+    const files: string[] = [];
     for (const root of source.roots) {
-      let sourcesList: string[] = [];
       try {
-        sourcesList = source.adapter.discover(root);
+        files.push(...source.adapter.discover(root));
       } catch {
         continue;
       }
-      for (const file of sourcesList) {
-        result.sources += 1;
-        let stat;
-        try {
-          stat = statSync(file);
-        } catch {
-          result.errors += 1;
-          continue;
-        }
-        const cursor = this.store.getSourceCursor(AUTO_SCOPE, file);
-        if (cursor && cursor.size === stat.size && cursor.mtimeMs === Math.trunc(stat.mtimeMs)) {
-          result.skipped += 1;
-          continue;
-        }
-        let sessions: ParsedSession[];
-        try {
-          sessions = source.adapter.parse(file);
-        } catch (error) {
-          result.errors += 1;
-          this.store.recordParseError(file, 0, error instanceof Error ? error.message : String(error));
-          continue;
-        }
-        for (const session of sessions) {
-          const workspace = this.workspaceForSession(session, fallbackWorkspaceId);
-          const beforeEvents = result.events;
-          this.ingestSession(workspace.id, session, file, result);
-          const group = affected.get(workspace.id) ?? {
-            workspaceId: workspace.id,
-            name: workspace.name,
-            sessions: 0,
-            events: 0,
-          };
-          group.sessions += 1;
-          group.events += result.events - beforeEvents;
-          affected.set(workspace.id, group);
-        }
-        this.store.setSourceCursor(AUTO_SCOPE, file, stat.size, Math.trunc(stat.mtimeMs));
+    }
+    for (let index = 0; index < files.length; index += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (options.shouldCancel?.()) {
+        result.cancelled = true;
+        break;
       }
+      const file = files[index];
+      result.sources += 1;
+      let stat;
+      try {
+        stat = statSync(file);
+      } catch {
+        result.errors += 1;
+        continue;
+      }
+      const cursor = this.store.getSourceCursor(AUTO_SCOPE, file);
+      if (cursor && cursor.size === stat.size && cursor.mtimeMs === Math.trunc(stat.mtimeMs)) {
+        result.skipped += 1;
+        options.onProgress?.({ file, processed: index + 1, total: files.length });
+        continue;
+      }
+      let sessions: ParsedSession[];
+      try {
+        sessions = source.adapter.parse(file);
+      } catch (error) {
+        result.errors += 1;
+        this.store.recordParseError(file, 0, error instanceof Error ? error.message : String(error));
+        options.onProgress?.({ file, processed: index + 1, total: files.length });
+        continue;
+      }
+      for (const session of sessions) {
+        const workspace = this.workspaceForSession(session, fallbackWorkspaceId);
+        const beforeEvents = result.events;
+        this.ingestSession(workspace.id, session, file, result);
+        const group = affected.get(workspace.id) ?? {
+          workspaceId: workspace.id,
+          name: workspace.name,
+          sessions: 0,
+          events: 0,
+        };
+        group.sessions += 1;
+        group.events += result.events - beforeEvents;
+        affected.set(workspace.id, group);
+      }
+      this.store.setSourceCursor(AUTO_SCOPE, file, stat.size, Math.trunc(stat.mtimeMs));
+      options.onProgress?.({ file, processed: index + 1, total: files.length });
     }
     result.affected = [...affected.values()];
     return result;

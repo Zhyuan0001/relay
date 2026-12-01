@@ -572,3 +572,138 @@ body.drawer-open { overflow: hidden; }
   .card { padding: 14px; }
   pre.brief { font-size: 10.5px; }
 }
+
+.import-job {
+  margin: 6px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2, rgba(127, 127, 127, 0.06));
+}
+.import-job .row { justify-content: space-between; margin-bottom: 8px; }
+.progress {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line);
+}
+.progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent, #5b8def);
+  transition: width 0.3s ease;
+}
+
+.handoff-fields {
+  margin: 6px 0 10px;
+}
+.handoff-fields .row {
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  cursor: pointer;
+  background: var(--panel, transparent);
+}
+.check-chip.locked {
+  opacity: 0.65;
+  cursor: default;
+}
+.check-chip input {
+  margin: 0;
+  accent-color: var(--accent, #5b8def);
+}
+
+.inbox-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+.inbox-filters select,
+.merge-select {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: var(--panel, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+.inbox-batch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0 12px;
+  border-bottom: 1px dashed var(--line);
+  margin-bottom: 8px;
+}
+.candidate-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.candidate-pick input {
+  margin: 0;
+  accent-color: var(--accent, #5b8def);
+}
+.merge-select {
+  max-width: 170px;
+}
+
+.stats-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.onboarding {
+  border: 1px solid var(--accent-soft, var(--line));
+}
+.onboarding-step {
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 0;
+  border-top: 1px dashed var(--line);
+}
+.onboarding-step:first-of-type {
+  border-top: none;
+}
+.onboarding-step b {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--neutral-soft, rgba(127, 127, 127, 0.12));
+  font-size: 11px;
+}
+.onboarding-step.done b {
+  background: var(--teal-soft, rgba(46, 160, 120, 0.16));
+  color: var(--teal, #2ea078);
+}
+.onboarding-step strong {
+  font-size: 13px;
+}
+.onboarding-step p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}

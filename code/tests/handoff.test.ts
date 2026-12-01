@@ -140,3 +140,55 @@ test('handoff: brief failures only come from task-linked sessions', () => {
     env.store.close();
   }
 });
+
+test('handoff: brief field selection keeps mandatory sections and drops optional ones', () => {
+  const env = createEnv();
+  try {
+    new ExtractionService(env.store).extract(env.workspace.id);
+    const review = new ReviewService(env.store);
+    review.accept(review.inbox(env.workspace.id)[0].id);
+    const task = env.store.createTask({
+      workspaceId: env.workspace.id,
+      title: '字段选择测试',
+      goal: '验证简报字段勾选。',
+      nextStep: '继续实现。',
+      acceptance: '字段符合选择。',
+    });
+    for (const session of env.store.listSessions(env.workspace.id)) env.store.linkSession(task.id, session.id);
+    const service = new HandoffService(env.store);
+
+    const all = service.buildBrief(task.id, 'antigravity');
+    assert.match(all.text, /## 当前任务/);
+    assert.match(all.text, /## 验收条件/);
+    assert.match(all.text, /## 证据/);
+
+    const lean = service.buildBrief(task.id, 'antigravity', [
+      'task',
+      'status',
+      'decisions',
+      'failures',
+      'environment',
+      'next',
+    ]);
+    assert.match(lean.text, /## 当前任务/);
+    assert.match(lean.text, /## 环境/);
+    assert.doesNotMatch(lean.text, /## 验收条件/);
+    assert.doesNotMatch(lean.text, /## 证据/);
+
+    const forced = service.buildBrief(task.id, 'antigravity', ['acceptance']);
+    assert.match(forced.text, /## 当前任务/);
+    assert.match(forced.text, /## 验收条件/);
+    assert.doesNotMatch(forced.text, /## 证据/);
+
+    const preview = service.preview(task.id, 'antigravity', {
+      workspaceRoot: env.workspaceRoot,
+      fields: ['task', 'next'],
+    });
+    assert.match(preview.brief, /## 环境/);
+    assert.match(preview.brief, /## 下一步/);
+    assert.doesNotMatch(preview.brief, /## 验收条件/);
+    assert.doesNotMatch(preview.brief, /## 证据/);
+  } finally {
+    env.store.close();
+  }
+});

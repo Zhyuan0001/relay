@@ -13,6 +13,7 @@ jobs:
   test:
     name: tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,9 +24,19 @@ jobs:
       - name: Install dependencies
         working-directory: code
         run: npm ci
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: code
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          test "v$VERSION" = "$GITHUB_REF_NAME"
       - name: Run tests
         working-directory: code
         run: npm test
+      - name: Build server bundle
+        working-directory: code
+        run: npm run build:server
 
   package:
     name: package-${{ matrix.name }}
@@ -38,12 +49,13 @@ jobs:
             os: windows-latest
             command: npm run dist:win
           - name: linux
-            os: ubuntu-latest
+            os: ubuntu-22.04
             command: npm run dist:linux
           - name: macos
             os: macos-latest
             command: npm run dist:mac
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
@@ -77,7 +89,6 @@ jobs:
             code/release/*.AppImage
             code/release/*.tar.gz
             code/release/*.zip
-            code/release/*.yml
             code/release/*.blockmap
           if-no-files-found: error
 
@@ -86,6 +97,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: package
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:

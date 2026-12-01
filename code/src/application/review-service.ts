@@ -9,11 +9,15 @@ export class ReviewService {
     this.store = store;
   }
 
-  inbox(workspaceId: string): Candidate[] {
+  inbox(workspaceId: string): Array<Candidate & { agents: string[] }> {
     return [
       ...this.store.listCandidates(workspaceId, 'pending'),
       ...this.store.listCandidates(workspaceId, 'conflict'),
-    ];
+    ].map((candidate) => {
+      const events = this.store.getEventsByIds(candidate.evidenceEventIds, workspaceId);
+      const agents = [...new Set(events.map((event) => event.provenance.agent))];
+      return { ...candidate, agents };
+    });
   }
 
   accept(candidateId: string, editedStatement?: string): { item: DossierItem; version: DossierVersion } {
@@ -22,6 +26,28 @@ export class ReviewService {
 
   ignore(candidateId: string): void {
     this.store.setCandidateStatus(candidateId, 'ignored');
+  }
+
+  batch(candidateIds: string[], action: 'accept' | 'ignore'): {
+    processed: number;
+    failed: Array<{ candidateId: string; error: string }>;
+  } {
+    let processed = 0;
+    const failed: Array<{ candidateId: string; error: string }> = [];
+    for (const candidateId of candidateIds) {
+      try {
+        if (action === 'accept') this.accept(candidateId);
+        else this.ignore(candidateId);
+        processed += 1;
+      } catch (error) {
+        failed.push({ candidateId, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return { processed, failed };
+  }
+
+  merge(candidateId: string, itemId: string): { item: DossierItem; version: DossierVersion } {
+    return this.store.mergeCandidateIntoItem(candidateId, itemId);
   }
 
   rollback(itemId: string, versionNo: number): DossierItem {

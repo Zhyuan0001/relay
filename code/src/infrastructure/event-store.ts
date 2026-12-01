@@ -658,6 +658,38 @@ export class EventStore {
     });
   }
 
+  mergeCandidateIntoItem(candidateId: string, itemId: string): { item: DossierItem; version: DossierVersion } {
+    return this.transaction(() => {
+      const candidate = this.getCandidate(candidateId);
+      if (!candidate) throw new Error(`candidate not found: ${candidateId}`);
+      const item = this.getDossierItem(itemId);
+      if (!item) throw new Error(`dossier item not found: ${itemId}`);
+      if (item.workspaceId !== candidate.workspaceId) throw new Error('candidate and item are in different workspaces');
+      const maxRow = this.db
+        .prepare('SELECT COALESCE(MAX(version_no), 0) AS max_version FROM dossier_versions WHERE item_id = ?')
+        .get(itemId) as { max_version: number };
+      const versionNo = Number(maxRow.max_version) + 1;
+      const content = item.statement.includes(candidate.statement)
+        ? item.statement
+        : `${item.statement}\n${candidate.statement}`;
+      const versionId = randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO dossier_versions (id, item_id, version_no, content, diff_summary, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(versionId, itemId, versionNo, content, `合并候选 ${candidateId.slice(0, 8)}`, NOW());
+      this.db
+        .prepare('UPDATE dossier_items SET statement = ?, current_version = ? WHERE id = ?')
+        .run(content, versionNo, itemId);
+      this.db
+        .prepare('UPDATE candidates SET status = ?, updated_at = ? WHERE id = ?')
+        .run('accepted', NOW(), candidateId);
+      this.audit('reviewer', 'candidate.merged', candidateId, JSON.stringify({ itemId, versionNo }));
+      return { item: this.getDossierItem(itemId)!, version: this.getDossierVersion(versionId)! };
+    });
+  }
+
   getDossierItem(id: string): DossierItem | undefined {
     const row = this.db.prepare('SELECT * FROM dossier_items WHERE id = ?').get(id) as
       | Record<string, unknown>
@@ -1163,42 +1195,48 @@ export class EventStore {
     return rows.map((row) => this.mapEvent(row));
   }
 
-  stats(workspaceId: string): Stats {
+  stats(workspaceId: string, since?: string): Stats {
     const scalar = (sql: string, ...params: Array<string | number>): number => {
       const row = this.db.prepare(sql).get(...params) as Record<string, unknown> | undefined;
       return Number(row?.value ?? 0);
     };
+    const sessionWhere = since ? 's.workspace_id = ? AND s.started_at >= ?' : 's.workspace_id = ?';
+    const sessionParams: string[] = since ? [workspaceId, since] : [workspaceId];
+    const itemWhere = since ? 'workspace_id = ? AND created_at >= ?' : 'workspace_id = ?';
+    const itemParams: string[] = since ? [workspaceId, since] : [workspaceId];
     const sessionsByAgentRows = this.db
-      .prepare('SELECT agent, COUNT(*) AS n FROM sessions WHERE workspace_id = ? GROUP BY agent')
-      .all(workspaceId) as Array<Record<string, unknown>>;
+      .prepare(`SELECT agent, COUNT(*) AS n FROM sessions s WHERE ${sessionWhere} GROUP BY agent`)
+      .all(...sessionParams) as Array<Record<string, unknown>>;
     const sessionsByAgent: Record<string, number> = {};
     for (const row of sessionsByAgentRows) sessionsByAgent[row.agent as string] = Number(row.n);
     return {
-      sessions: scalar('SELECT COUNT(*) AS value FROM sessions WHERE workspace_id = ?', workspaceId),
+      sessions: scalar(`SELECT COUNT(*) AS value FROM sessions s WHERE ${sessionWhere}`, ...sessionParams),
       events: scalar(
-        'SELECT COUNT(*) AS value FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.workspace_id = ?',
-        workspaceId,
+        `SELECT COUNT(*) AS value FROM events e JOIN sessions s ON s.id = e.session_id WHERE ${sessionWhere}`,
+        ...sessionParams,
       ),
       toolCalls: scalar(
-        "SELECT COUNT(*) AS value FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.workspace_id = ? AND e.type = 'tool_call'",
-        workspaceId,
+        `SELECT COUNT(*) AS value FROM events e JOIN sessions s ON s.id = e.session_id WHERE ${sessionWhere} AND e.type = 'tool_call'`,
+        ...sessionParams,
       ),
       toolFailures: scalar(
-        "SELECT COUNT(*) AS value FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.workspace_id = ? AND e.type = 'tool_result' AND e.success = 0",
-        workspaceId,
+        `SELECT COUNT(*) AS value FROM events e JOIN sessions s ON s.id = e.session_id WHERE ${sessionWhere} AND e.type = 'tool_result' AND e.success = 0`,
+        ...sessionParams,
       ),
       corrections: scalar(
-        "SELECT COUNT(*) AS value FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.workspace_id = ? AND e.type = 'correction'",
-        workspaceId,
+        `SELECT COUNT(*) AS value FROM events e JOIN sessions s ON s.id = e.session_id WHERE ${sessionWhere} AND e.type = 'correction'`,
+        ...sessionParams,
       ),
-      candidates: scalar('SELECT COUNT(*) AS value FROM candidates WHERE workspace_id = ?', workspaceId),
+      candidates: scalar(`SELECT COUNT(*) AS value FROM candidates WHERE ${itemWhere}`, ...itemParams),
       dossierItems: scalar(
-        "SELECT COUNT(*) AS value FROM dossier_items WHERE workspace_id = ? AND status = 'active'",
-        workspaceId,
+        `SELECT COUNT(*) AS value FROM dossier_items WHERE ${itemWhere} AND status = 'active'`,
+        ...itemParams,
       ),
       handoffs: scalar(
-        'SELECT COUNT(*) AS value FROM handoffs h JOIN tasks t ON t.id = h.task_id WHERE t.workspace_id = ?',
-        workspaceId,
+        `SELECT COUNT(*) AS value FROM handoffs h JOIN tasks t ON t.id = h.task_id WHERE t.workspace_id = ?${
+          since ? ' AND h.created_at >= ?' : ''
+        }`,
+        ...(since ? [workspaceId, since] : [workspaceId]),
       ),
       sessionsByAgent,
     };
