@@ -22,7 +22,7 @@
 
 | 项 | 状态 |
 |---|---|
-| Git | `main`，v1.0.0 功能提交 `a14683e` + 发布文档提交（待推送/tag） |
+| Git | `main`，tag `v1.0.0`；[Release](https://github.com/Zhyuan0001/relay/releases/tag/v1.0.0) 已发布 |
 | 测试 | `npm test` 36/36 通过（Node 24.15，2026-12-01 实测） |
 | 产品 | Relay `1.0.0`；Electron 45.4.1 + 内置 Node 24 + `node:sqlite` |
 | 界面 | 六视图：概览 / 收件箱 / 会话库 / 档案 / 任务与交接 / Agent 台账 |
