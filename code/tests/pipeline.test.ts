@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, utimesSync } from 'node:fs';
 import { createEnv } from './helpers.ts';
 import { ExtractionService } from '../src/application/extraction-service.ts';
 import { QoderAdapter } from '../src/infrastructure/adapters/qoder.ts';
@@ -53,6 +53,23 @@ test('auto import routes sessions to their workspacePath', async () => {
     assert.ok(workspace);
     assert.equal(result.affected[0].workspaceId, workspace.id);
     assert.ok(result.affected[0].events > 0);
+  } finally {
+    env.store.close();
+  }
+});
+
+
+test('preview excludes already-imported events after mtime changes', async () => {
+  const env = createEnv();
+  try {
+    const ingest = new IngestService(env.store);
+    await ingest.importAuto({ adapter: new QoderAdapter(), roots: [env.qoderRoot] });
+    const source = join(env.qoderRoot, 'session-1.jsonl');
+    const future = new Date(Date.now() + 2000);
+    utimesSync(source, future, future);
+    const preview = await ingest.previewAuto({ adapter: new QoderAdapter(), roots: [env.qoderRoot] });
+    assert.equal(preview.events, 0);
+    assert.ok(preview.sessions >= 1);
   } finally {
     env.store.close();
   }

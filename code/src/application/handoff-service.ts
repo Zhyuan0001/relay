@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { AgentKind, Handoff, Task } from '../domain/types.ts';
 import type { EventStore } from '../infrastructure/event-store.ts';
 import {
@@ -182,17 +182,17 @@ export class HandoffService {
       objective: sanitizeText(task.goal).text,
       status: task.status,
       decisions: rules.map((item) => sanitizeText(item.statement).text),
-      failures: failures.map((failure) => sanitizeText(failure).text),
+      failures: failures.map((failure) => sanitizeText(wrapUntrusted('typed-failure', failure)).text),
       validation: sanitizeText(task.acceptance || '未填写验收条件').text,
       risks,
       next: sanitizeText(task.nextStep || '按验收条件继续').text,
-      owner: targetAgent,
+      owner: task.ownerAgent ?? targetAgent,
       nextOwner: targetAgent,
       sessionPointer: latest
         ? {
             sessionId: latest.id,
             agent: latest.agent,
-            sourcePath: sanitizeText(latest.sourcePath ?? '').text,
+            sourcePath: latest.sourcePath ? basename(latest.sourcePath) : '',
             startedAt: latest.startedAt,
           }
         : undefined,

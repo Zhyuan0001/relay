@@ -6,7 +6,7 @@
 
 ## 状态
 
-- 38/38 测试通过
+- 39/39 测试通过
 - 20 个 harness 目录 / 18 个本地适配器（9 具体 + 9 通用 trace）
 - 本机真实验证：Qoder、Roo Code、Antigravity、DeepSeek Harness
 - 六视图 UI、亮/暗、响应式、跨工作区总览、任务板（含待验收）、启发式任务建议、批量审核/合并、Typed Handoff、规则投影、watcher 暂停

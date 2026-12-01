@@ -9,17 +9,17 @@ base = Path(__file__).resolve().parent.parent
 meta = {
     "project": "接力 Relay",
     "title": "软件测试文档",
-    "version": "1.0",
+    "version": "1.1.1",
     "author": "宋致远",
     "student_id": "524031910665",
-    "date": "2026-12（待定）",
+    "date": "2026-12-01",
     "repo": "https://github.com/Zhyuan0001/relay",
     "course": "软件工程课程 · 期末项目",
     "course_name": "软件工程",
-    "revision_note": "期末提交测试文档；基线草案，软件升级后更新结果",
+    "revision_note": "期末提交测试文档；v1.1.0 自动化基线已定稿",
 }
 body = base / "docs/test.md"
-final_docx = base / "docs/软件测试文档-接力-v1.0.docx"
+final_docx = base / "docs/软件测试文档-接力-v1.1.docx"
 tmp_docx = base / "docs/_tmp_test.docx"
 header_left = "软件工程 · 期末项目 | 接力 Relay"
 header_right = "宋致远 · 524031910665"

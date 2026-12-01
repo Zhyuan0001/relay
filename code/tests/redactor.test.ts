@@ -60,6 +60,9 @@ test('redaction config disables built-in rules and adds literal custom terms', (
     assert.ok(!text.includes('ProjectX'));
     assert.ok(hits.some((hit) => hit.rule === 'custom-term' && hit.count === 2));
     assert.deepEqual(getRedactionConfig(), { disabledRules: ['email'], customTerms: ['ProjectX'] });
+    setRedactionConfig({ customTerms: ['sk-'] });
+    const overlapping = sanitizeText('sk-abcdefghijklmnop1234');
+    assert.ok(!overlapping.text.includes('abcdefghijklmnop1234'));
   } finally {
     setRedactionConfig(previous);
   }

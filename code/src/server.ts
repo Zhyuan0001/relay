@@ -287,6 +287,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     if (!watchEnabled || watchPaused) return;
     if (autoTimer) clearTimeout(autoTimer);
     autoTimer = setTimeout(async () => {
+      if (!watchEnabled || watchPaused) return;
       if (autoRunning) return;
       autoRunning = true;
       try {
@@ -387,7 +388,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       if (method === 'GET' && pathname === '/api/meta') {
         sendJson(res, 200, {
           name: 'relay',
-          version: '1.1.0',
+          version: '1.1.1',
           agents: ['qoder', 'claude-code', 'antigravity'],
           watching: watchEnabled,
         });
@@ -523,6 +524,11 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       if (method === 'POST' && pathname === '/api/watch') {
         const body = await readJson(req);
         watchPaused = Boolean(body.paused);
+        if (watchPaused && autoTimer) {
+          clearTimeout(autoTimer);
+          autoTimer = undefined;
+        }
+        if (!watchPaused) scheduleAutoImport();
         sendJson(res, 200, { enabled: watchEnabled, paused: watchPaused, watching: watchEnabled && !watchPaused });
         return;
       }
@@ -833,7 +839,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         const body = await readJson(req);
         const taskId = String(body.taskId ?? '');
         const status = String(body.status ?? '') as Task['status'];
-        if (!['open', 'in-progress', 'blocked', 'done'].includes(status)) throw new Error('invalid status');
+        if (!['open', 'in-progress', 'review', 'blocked', 'done'].includes(status)) throw new Error('invalid status');
         if (!store.getTask(taskId)) throw new Error('task not found');
         store.updateTaskStatus(taskId, status);
         sendJson(res, 200, store.getTask(taskId));

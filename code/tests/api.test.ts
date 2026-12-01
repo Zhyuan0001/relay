@@ -26,7 +26,7 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
 
   try {
     const meta = await call('/api/meta');
-    assert.equal(meta.version, '1.1.0');
+    assert.equal(meta.version, '1.1.1');
     const demo = await call('/api/demo', { method: 'POST' });
     const workspaceId = demo.workspace.id as string;
     assert.ok(workspaceId);
@@ -132,6 +132,11 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
       body: JSON.stringify({ workspaceId, title: '状态流转', goal: '验证任务板', sessionIds: [sessionId] }),
     });
     assert.equal(extra.sessionCount, 1);
+    const review = await call('/api/tasks/status', {
+      method: 'POST',
+      body: JSON.stringify({ taskId: extra.id, status: 'review' }),
+    });
+    assert.equal(review.status, 'review');
     const blocked = await call('/api/tasks/status', {
       method: 'POST',
       body: JSON.stringify({ taskId: extra.id, status: 'blocked' }),
@@ -145,7 +150,7 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
     assert.ok(preview.files.length >= 2);
     const typed = await call(`/api/handoff/typed?taskId=${encodeURIComponent(task.id)}&targetAgent=antigravity`);
     assert.equal(typed.schemaVersion, 'relay.handoff/v1');
-    assert.equal(typed.owner, 'antigravity');
+    assert.equal(typed.owner, 'qoder');
     assert.equal(typed.nextOwner, 'antigravity');
     assert.ok(typed.sessionPointer?.sessionId);
     const leanPreview = await call('/api/handoff/preview', {

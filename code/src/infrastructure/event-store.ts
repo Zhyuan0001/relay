@@ -1175,6 +1175,18 @@ export class EventStore {
     return rows.map((row) => this.mapEvent(row));
   }
 
+  existingEventIds(ids: string[]): Set<string> {
+    const found = new Set<string>();
+    const unique = [...new Set(ids.filter(Boolean))];
+    for (let offset = 0; offset < unique.length; offset += 500) {
+      const chunk = unique.slice(offset, offset + 500);
+      const placeholders = chunk.map(() => '?').join(',');
+      const rows = this.db.prepare(`SELECT id FROM events WHERE id IN (${placeholders})`).all(...chunk) as Array<{ id: string }>;
+      for (const row of rows) found.add(row.id);
+    }
+    return found;
+  }
+
   getEventsByIds(ids: string[], workspaceId?: string): RawEvent[] {
     const unique = [...new Set(ids.filter(Boolean))].slice(0, 50);
     if (!unique.length) return [];

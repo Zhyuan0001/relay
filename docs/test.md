@@ -1,6 +1,6 @@
 # 软件测试文档 · 接力 Relay
 
-> 版本：v1.1（2026-12-01，产品 v1.1.0；导入预览/脱敏规则/Typed Handoff/跨工作区/验收门升级后）
+> 版本：v1.1.1（2026-12-01，产品 v1.1.1；导入预览/脱敏规则/Typed Handoff/跨工作区/验收门升级后）
 > 状态：自动化基线已定稿；手工验收与性能/可访问性记录按 §6/§7 继续补充。
 > 依据：《软件需求规约》v1.0（2026-11-20 冻结）、《软件设计模型》v1.0、《实现补充说明-技术选型》v1.0。
 
@@ -47,7 +47,7 @@
 
 ```text
 $ npm test
-ℹ tests 38  ℹ pass 38  ℹ fail 0  ℹ duration_ms ~1625
+ℹ tests 39  ℹ pass 39  ℹ fail 0  ℹ duration_ms ~1709
 ```
 
 | 测试文件 | 覆盖点 |
@@ -60,7 +60,7 @@ $ npm test
 | `handoff-receipt.test.ts` | 预览不落盘、编辑简报、Written→Claimed→Acknowledged→Outcome |
 | `job-manager.test.ts` | 导入任务创建/进度/取消/保留策略 |
 | `import-job.test.ts` | 取消后补齐提取/认领；HTTP job 生命周期；导入预览不写库 |
-| `pipeline.test.ts` | 导入、提取、统计、重复导入幂等、按 cwd 路由 |
+| `pipeline.test.ts` | 导入、提取、统计、重复导入幂等、按 cwd 路由、预览去重 |
 | `project-profile.test.ts` | 项目画像：lockfile、scripts、框架、目录、CI、规则文件 |
 | `projection.test.ts` | 10 个项目规则文件、保留用户内容、幂等 |
 | `redactor.test.ts` | 密钥、邮箱、家目录、代理凭据、私钥、密码、AWS、Mongo、Windows 路径；规则开关/自定义词 |
@@ -71,7 +71,7 @@ $ npm test
 
 ### 4.2 覆盖说明
 
-- 主链路（导入→脱敏→提取→审核→档案版本→任务→交接→claim→统计）均有自动化或集成覆盖；U1 的预览/编辑/确认/回执、简报字段选择/交接 JSON 导出、A2 的版本 diff/回滚、会话总览/启动命令、多 agent 任务上下文/继续任务 API、导入任务进度/取消、导入预览、脱敏规则、批量审核/合并、统计时间范围、跨工作区总览、Agent 用量、Typed Handoff、跨工作区总览/Agent 用量、三步引导、任务待验收列有专门断言或手工验证。
+- 主链路（导入→脱敏→提取→审核→档案版本→任务→交接→claim→统计）均有自动化或集成覆盖；U1 的预览/编辑/确认/回执、简报字段选择/交接 JSON 导出、A2 的版本 diff/回滚、会话总览/启动命令、多 agent 任务上下文/继续任务 API、导入任务进度/取消、导入预览、脱敏规则、批量审核/合并、统计时间范围、跨工作区总览、Agent 用量、Typed Handoff、三步引导、任务待验收列有专门断言或手工验证。
 - UI 交互未做浏览器自动化；以手工验收 + Linux smoke 补充。
 - 性能与可访问性尚未实测，见 §7。
 
@@ -118,7 +118,7 @@ $ npm test
 | FR-27 进度/取消 | 单元+手工 | `job-manager.test.ts`；`POST /api/import/jobs`、`GET /api/import/job`、`POST /api/import/job/cancel`；UI 进度条/取消；实测取消后保留已导入 1/4 来源 | ✅ |
 | FR-28 会话-任务 | 集成 | `taskboard.test.ts` | ✅ |
 | FR-29 撤销（P1） | 集成 | 回滚/备份；恢复 UI 待补 | ⚠️ P1 |
-| FR-30 跨工作区（P1） | — | 未实现 | ❌ P1 |
+| FR-30 跨工作区（P1） | 集成 | `/api/overview` 跨工作区统计/最近会话；UI 跨工作区总览；`api.test.ts` | ✅ |
 | FR-31 启动命令 | 集成 | `/api/launch-command`（启动/恢复）、`/api/task-continue`、Electron 打开工作区 | ✅ |
 
 ## 6 手工验收计划（SRS 附录 B）
@@ -166,7 +166,7 @@ $ npm test
 
 ## 9 后续更新计划
 
-1. 软件升级完成后，重新执行 `npm test` 并更新 §4 结果（v1.1.0 为 38/38）。
+1. 软件升级完成后，重新执行 `npm test` 并更新 §4 结果（v1.1.1 为 39/39）。
 2. 按 §6 完成 B-01～B-14 手工验收，补截图/录屏。
 3. 完成 §7 的性能、隐私、安全与可访问性记录。
-4. 更新 §5 状态与 §8 缺陷；生成 `软件测试文档-接力-v1.0.docx/.pdf`。
+4. 更新 §5 状态与 §8 缺陷；生成 `软件测试文档-接力-v1.1.docx/.pdf`。

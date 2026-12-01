@@ -43,7 +43,7 @@ export function normalizeRedactionConfig(input: Partial<RedactionConfig> = {}): 
   const customTerms = [...new Set(
     (input.customTerms ?? [])
       .map((term) => String(term).trim())
-      .filter((term) => term.length >= 2 && term.length <= 64),
+      .filter((term) => term.length >= 2 && term.length <= 64 && !term.includes('*')),
   )].slice(0, 50);
   return { disabledRules, customTerms };
 }
@@ -65,13 +65,6 @@ export function sanitizeTextWithConfig(input: string, config: RedactionConfig): 
   let text = input.replace(CONTROL_CHARS, '');
   const hits: RedactionHit[] = [];
   const normalized = normalizeRedactionConfig(config);
-  for (const term of normalized.customTerms) {
-    const parts = text.split(term);
-    if (parts.length > 1) {
-      hits.push({ rule: 'custom-term', count: parts.length - 1 });
-      text = parts.join('***');
-    }
-  }
   const disabled = new Set(normalized.disabledRules);
   for (const rule of RULES) {
     if (disabled.has(rule.name)) continue;
@@ -79,6 +72,13 @@ export function sanitizeTextWithConfig(input: string, config: RedactionConfig): 
     if (matches?.length) {
       hits.push({ rule: rule.name, count: matches.length });
       text = text.replace(rule.re, rule.replacement);
+    }
+  }
+  for (const term of normalized.customTerms) {
+    const parts = text.split(term);
+    if (parts.length > 1) {
+      hits.push({ rule: 'custom-term', count: parts.length - 1 });
+      text = parts.join('***');
     }
   }
   return { text, hits };

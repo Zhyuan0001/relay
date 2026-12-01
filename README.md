@@ -3,7 +3,7 @@
 > **跨 Agent 的本地记忆与交接工作台**  
 > 换 Agent，不换上下文。读取各家 coding agent 的本地会话，把习惯、环境与任务上下文固化成可审核、可版本化的交接档案，让下一个 agent 换班即读。
 
-软件工程课程期末项目 · v1.1.0 · 2026-12
+软件工程课程期末项目 · v1.1.1 · 2026-12
 
 ![任务与交接](ui/relay-wide-light.png)
 
@@ -13,10 +13,10 @@
 
 | 平台 | 文件 | 形态 | 数据位置 |
 |---|---|---|---|
-| Windows x64 | `Relay-1.1.0-windows-portable-x64.exe` | 单文件便携 exe，免安装 | exe 同目录 `RelayData/relay.db` |
-| Linux x64 | `Relay-1.1.0-linux-x86_64.AppImage` | 单文件 AppImage | `~/.config/Relay/relay.db` |
-| Linux x64 | `Relay-1.1.0-linux-x64.tar.gz` | 解压即用目录 | `~/.config/Relay/relay.db` |
-| macOS Intel / Apple Silicon | `Relay-1.1.0-mac-x64.zip` / `Relay-1.1.0-mac-arm64.zip` | 解压得到 `.app` | `~/Library/Application Support/Relay/relay.db` |
+| Windows x64 | `Relay-1.1.1-windows-portable-x64.exe` | 单文件便携 exe，免安装 | exe 同目录 `RelayData/relay.db` |
+| Linux x64 | `Relay-1.1.1-linux-x86_64.AppImage` | 单文件 AppImage | `~/.config/Relay/relay.db` |
+| Linux x64 | `Relay-1.1.1-linux-x64.tar.gz` | 解压即用目录 | `~/.config/Relay/relay.db` |
+| macOS Intel / Apple Silicon | `Relay-1.1.1-mac-x64.zip` / `Relay-1.1.1-mac-arm64.zip` | 解压得到 `.app` | `~/Library/Application Support/Relay/relay.db` |
 
 > macOS 包未签名/未公证。首次打开若被 Gatekeeper 拦截，右键 `.app` → 打开；或执行 `xattr -dr com.apple.quarantine /Applications/Relay.app`。正式对外分发需要 Apple Developer ID 签名与公证。
 
@@ -31,7 +31,7 @@
 | 任务板 | 待接手 / 进行中 / 待验收 / 阻塞 / 已完成五列；启发式任务建议；候选确定性去重；交接/认领自动记录 owner |
 | Harness | 目录覆盖 20 个；18 个本地 harness 有适配器（9 具体 + 9 通用）；Cursor 仅 hooks；Devin 云端-only |
 | 界面 | 六视图、跨工作区总览、工作区分组会话库、会话详情抽屉、亮/暗、1100/900/680 响应式、全局搜索 |
-| 测试 | 38/38 通过（`npm test`） |
+| 测试 | 39/39 通过（`npm test`） |
 | 桌面 | Electron 45 内置 Node 24.22 + `node:sqlite`，不依赖系统 Node；Windows / Linux / macOS 构建由 GitHub Actions 产出 |
 | 文档 | 需求/设计 v1.0（docx/PDF，已按课程要求冻结）；[交付资料索引](docs/delivery/README.md)（审阅、FR 矩阵、课程要求、交付计划） |
 | 课程要求 | 11/20 需求/设计已提交并冻结；1/5 现场演示；1/8 提交需求/设计/测试/代码/人机协作报告（[对照](docs/delivery/05-课程期末要求与合规对照.md)） |
@@ -132,7 +132,8 @@ npm run dist:mac     # macOS x64/arm64 zip
 - [竞品与趋势研究](docs/delivery/08-竞品与趋势研究-2026-12.md)：2026 Agent/Harness 生态、可抄清单、Relay 定位与升级映射
 - [实现补充说明-技术选型](docs/实现补充说明-技术选型-v1.0.md)：不修改冻结文档，说明技术选型与设计对应
 - [实现变更记录](docs/实现变更记录.md)：冻结后的技术栈/实现/细节升级时间线
-- [软件测试文档](docs/test.md) / [人机协作开发经验报告](docs/collaboration.md)
+- [软件测试文档](docs/test.md)（[PDF](docs/软件测试文档-接力-v1.1.pdf) / [Word](docs/软件测试文档-接力-v1.1.docx)）
+- [人机协作开发经验报告](docs/collaboration.md)（[PDF](docs/人机协作开发经验报告-接力-v1.1.pdf) / [Word](docs/人机协作开发经验报告-接力-v1.1.docx)）
 - [演示脚本-5分钟](docs/delivery/07-演示脚本-5分钟.md)
 - [演进路线](ROADMAP.md)
 

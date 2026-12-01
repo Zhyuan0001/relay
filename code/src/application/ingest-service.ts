@@ -243,10 +243,16 @@ export class IngestService {
         const rootPath = session.workspacePath ? resolve(session.workspacePath) : fallback?.rootPath ?? join(homedir(), 'Relay-Unsorted');
         const name = session.workspacePath ? basename(rootPath) : fallback?.name ?? '未归类';
         const group = groups.get(rootPath) ?? { rootPath, name, sessions: 0, events: 0, redactions: 0 };
+        const existingWorkspace = this.store.getWorkspaceByPath(rootPath);
+        const sessionKey = existingWorkspace ? `${existingWorkspace.id}:${session.agent}:${session.sessionId}` : undefined;
+        const existing = sessionKey
+          ? this.store.existingEventIds(session.events.map((event) => `${sessionKey}:${event.id}`))
+          : new Set<string>();
         group.sessions += 1;
         result.sessions += 1;
         if (session.title) result.redactions += sanitizeText(session.title).hits.reduce((sum, hit) => sum + hit.count, 0);
         for (const event of session.events) {
+          if (sessionKey && existing.has(`${sessionKey}:${event.id}`)) continue;
           const sanitized = sanitizeEvent({ ...event });
           result.events += 1;
           const hits = sanitized.hits.reduce((sum, hit) => sum + hit.count, 0);

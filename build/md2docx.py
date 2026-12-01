@@ -305,7 +305,9 @@ def add_cover(doc, meta):
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p.paragraph_format.space_before = Pt(40)
-    r = p.add_run("2026 年 11 月")
+    parts = str(meta.get("date", "")).split("-")
+    month_label = f"{parts[0]} 年 {int(parts[1])} 月" if len(parts) >= 2 else "2026 年 11 月"
+    r = p.add_run(month_label)
     r.font.name = "Arial"
     r.font.size = Pt(10.5)
     r.font.color.rgb = MUTED
