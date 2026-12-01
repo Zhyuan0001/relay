@@ -153,6 +153,11 @@ CREATE TABLE IF NOT EXISTS handoffs (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_handoffs_state ON handoffs(state, task_id);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit_log (
   id TEXT PRIMARY KEY,
   actor TEXT NOT NULL,
@@ -1195,6 +1200,22 @@ export class EventStore {
     return rows.map((row) => this.mapEvent(row));
   }
 
+  agentUsage(): Array<{ agent: string; sessions: number; events: number; lastSessionAt?: string }> {
+    const rows = this.db
+      .prepare(
+        `SELECT s.agent AS agent, COUNT(DISTINCT s.id) AS sessions, COUNT(e.id) AS events, MAX(s.started_at) AS last_session
+         FROM sessions s LEFT JOIN events e ON e.session_id = s.id
+         GROUP BY s.agent ORDER BY sessions DESC`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      agent: row.agent as string,
+      sessions: Number(row.sessions),
+      events: Number(row.events),
+      lastSessionAt: (row.last_session as string | null) ?? undefined,
+    }));
+  }
+
   stats(workspaceId: string, since?: string): Stats {
     const scalar = (sql: string, ...params: Array<string | number>): number => {
       const row = this.db.prepare(sql).get(...params) as Record<string, unknown> | undefined;
@@ -1240,6 +1261,20 @@ export class EventStore {
       ),
       sessionsByAgent,
     };
+  }
+
+  getSetting(key: string): string | undefined {
+    const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
+    return row?.value;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(key, value, NOW());
   }
 
   audit(actor: string, action: string, target: string, detail?: string): void {

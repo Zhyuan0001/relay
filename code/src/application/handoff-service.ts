@@ -23,6 +23,27 @@ export interface WriteHandoffResult {
   files: WritePlan[];
 }
 
+export interface TypedHandoff {
+  schemaVersion: 'relay.handoff/v1';
+  taskId: string;
+  objective: string;
+  status: Task['status'];
+  decisions: string[];
+  failures: string[];
+  validation: string;
+  risks: string[];
+  next: string;
+  owner: AgentKind;
+  nextOwner: AgentKind;
+  sessionPointer?: {
+    sessionId: string;
+    agent: AgentKind;
+    sourcePath: string;
+    startedAt: string;
+  };
+  generatedAt: string;
+}
+
 export interface HandoffPreview {
   task: Task;
   targetAgent: AgentKind;
@@ -137,6 +158,46 @@ export class HandoffService {
 
     const text = render();
     return { text, tokens: Math.ceil(text.length / 4) };
+  }
+
+  typed(taskId: string, targetAgent: AgentKind = 'unknown'): TypedHandoff {
+    const task = this.store.getTask(taskId);
+    if (!task) throw new Error(`task not found: ${taskId}`);
+    const items = this.store.listDossier(task.workspaceId);
+    const rules = items.filter((item) => item.category !== 'environment');
+    const sessionIds = new Set(this.store.listTaskSessionIds(taskId));
+    const sessions = this.store.listSessions(task.workspaceId).filter((session) => sessionIds.has(session.id));
+    const events = this.store.listEventsForWorkspace(task.workspaceId).filter((event) => sessionIds.has(event.sessionId));
+    const failures = events
+      .filter((event) => event.type === 'tool_result' && event.success === false)
+      .slice(-5)
+      .map((event) => summarize(event.output ?? '(无输出)'));
+    const latest = sessions.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0];
+    const risks: string[] = [];
+    if (task.status === 'blocked') risks.push('任务处于阻塞状态，接手前先确认阻塞原因');
+    if (failures.length) risks.push(`最近有 ${failures.length} 条失败尝试，避免重复`);
+    return {
+      schemaVersion: 'relay.handoff/v1',
+      taskId,
+      objective: sanitizeText(task.goal).text,
+      status: task.status,
+      decisions: rules.map((item) => sanitizeText(item.statement).text),
+      failures: failures.map((failure) => sanitizeText(failure).text),
+      validation: sanitizeText(task.acceptance || '未填写验收条件').text,
+      risks,
+      next: sanitizeText(task.nextStep || '按验收条件继续').text,
+      owner: targetAgent,
+      nextOwner: targetAgent,
+      sessionPointer: latest
+        ? {
+            sessionId: latest.id,
+            agent: latest.agent,
+            sourcePath: sanitizeText(latest.sourcePath ?? '').text,
+            startedAt: latest.startedAt,
+          }
+        : undefined,
+      generatedAt: new Date().toISOString(),
+    };
   }
 
   private compose(

@@ -22,7 +22,14 @@ import { TaskSuggestionService } from './application/task-suggestion-service.ts'
 import { ProjectProfileService } from './application/project-profile-service.ts';
 import { WorkspaceFilesService } from './application/workspace-files-service.ts';
 import { JobManager, type JobState } from './application/job-manager.ts';
-import { sanitizeJson } from './infrastructure/redactor.ts';
+import {
+  getRedactionConfig,
+  normalizeRedactionConfig,
+  redactionRules,
+  sanitizeJson,
+  sanitizeTextWithConfig,
+  setRedactionConfig,
+} from './infrastructure/redactor.ts';
 import { CATEGORY_LABELS } from './domain/labels.ts';
 import type { AgentKind, Task } from './domain/types.ts';
 
@@ -135,6 +142,13 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
   const importJobs = new JobManager();
   const sourceProvider = options.autoSources ?? autoSources;
   const watchEnabled = options.watch ?? process.env.RELAY_WATCH !== '0';
+  let watchPaused = false;
+  try {
+    const savedRedaction = store.getSetting('redaction');
+    setRedactionConfig(savedRedaction ? JSON.parse(savedRedaction) : {});
+  } catch {
+    setRedactionConfig();
+  }
   const watchers: FSWatcher[] = [];
   let autoTimer: ReturnType<typeof setTimeout> | undefined;
   let autoRunning = false;
@@ -270,7 +284,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
   };
 
   const scheduleAutoImport = (): void => {
-    if (!watchEnabled) return;
+    if (!watchEnabled || watchPaused) return;
     if (autoTimer) clearTimeout(autoTimer);
     autoTimer = setTimeout(async () => {
       if (autoRunning) return;
@@ -373,7 +387,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       if (method === 'GET' && pathname === '/api/meta') {
         sendJson(res, 200, {
           name: 'relay',
-          version: '1.0.0',
+          version: '1.1.0',
           agents: ['qoder', 'claude-code', 'antigravity'],
           watching: watchEnabled,
         });
@@ -473,6 +487,65 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         if (body.antigravityRoot) results.push({ id: 'antigravity', result: ingest.import(workspaceId, [new AntigravitySummaryAdapter()], [resolve(expandHome(String(body.antigravityRoot)))]) });
         const imported = results.flatMap((item) => (item as { result: { imported?: Array<{ sessionId: string; agent: AgentKind; workspaceId: string; startedAt: string }> } }).result.imported ?? []);
         sendJson(res, 200, { results, claimed: claimImported(imported) });
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/redaction') {
+        sendJson(res, 200, { rules: redactionRules(), config: getRedactionConfig() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/redaction') {
+        const body = await readJson(req);
+        const config = normalizeRedactionConfig({
+          disabledRules: Array.isArray(body.disabledRules) ? body.disabledRules.map(String) : [],
+          customTerms: Array.isArray(body.customTerms) ? body.customTerms.map(String) : [],
+        });
+        store.setSetting('redaction', JSON.stringify(config));
+        setRedactionConfig(config);
+        sendJson(res, 200, { rules: redactionRules(), config });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/redaction/preview') {
+        const body = await readJson(req);
+        const hasConfig = Array.isArray(body.disabledRules) || Array.isArray(body.customTerms);
+        const config = hasConfig
+          ? normalizeRedactionConfig({
+              disabledRules: Array.isArray(body.disabledRules) ? body.disabledRules.map(String) : [],
+              customTerms: Array.isArray(body.customTerms) ? body.customTerms.map(String) : [],
+            })
+          : getRedactionConfig();
+        sendJson(res, 200, sanitizeTextWithConfig(String(body.text ?? ''), config));
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/watch') {
+        sendJson(res, 200, { enabled: watchEnabled, paused: watchPaused, watching: watchEnabled && !watchPaused });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/watch') {
+        const body = await readJson(req);
+        watchPaused = Boolean(body.paused);
+        sendJson(res, 200, { enabled: watchEnabled, paused: watchPaused, watching: watchEnabled && !watchPaused });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/import/preview') {
+        const body = await readJson(req);
+        if (!body.auto) throw new Error('only auto import preview is supported');
+        const fallback = body.workspaceId ? String(body.workspaceId) : undefined;
+        const results = [] as Array<{ id: string; name: string; preview: Awaited<ReturnType<IngestService['previewAuto']>> }>;
+        for (const source of sourceProvider()) {
+          results.push({ id: source.id, name: source.name, preview: await new IngestService(store).previewAuto(source, fallback) });
+        }
+        const totals = results.reduce(
+          (sum, item) => ({
+            sources: sum.sources + item.preview.sources,
+            sessions: sum.sessions + item.preview.sessions,
+            events: sum.events + item.preview.events,
+            errors: sum.errors + item.preview.errors,
+            skipped: sum.skipped + item.preview.skipped,
+            redactions: sum.redactions + item.preview.redactions,
+          }),
+          { sources: 0, sessions: 0, events: 0, errors: 0, skipped: 0, redactions: 0 },
+        );
+        sendJson(res, 200, { results, totals });
         return;
       }
       if (method === 'POST' && pathname === '/api/import/jobs') {
@@ -689,6 +762,53 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         sendJson(res, 200, store.search(workspaceId, query));
         return;
       }
+      if (method === 'GET' && pathname === '/api/overview') {
+        const workspaces = store.listWorkspaces();
+        const rows = workspaces.map((workspace) => {
+          const stats = store.stats(workspace.id);
+          const sessions = store.listSessions(workspace.id);
+          const lastSessionAt = sessions
+            .map((session) => session.startedAt)
+            .filter(Boolean)
+            .sort()
+            .at(-1);
+          return {
+            workspace: { id: workspace.id, name: workspace.name, rootPath: workspace.rootPath },
+            stats,
+            lastSessionAt,
+          };
+        });
+        const recent = workspaces
+          .flatMap((workspace) =>
+            store.listSessions(workspace.id).map((session) => ({
+              id: session.id,
+              workspaceId: workspace.id,
+              workspaceName: workspace.name,
+              agent: session.agent,
+              title: session.title,
+              startedAt: session.startedAt,
+            })),
+          )
+          .sort((a, b) => String(b.startedAt ?? '').localeCompare(String(a.startedAt ?? '')))
+          .slice(0, 12);
+        const totals = rows.reduce(
+          (sum, row) => ({
+            workspaces: sum.workspaces + 1,
+            sessions: sum.sessions + row.stats.sessions,
+            events: sum.events + row.stats.events,
+            candidates: sum.candidates + row.stats.candidates,
+            dossierItems: sum.dossierItems + row.stats.dossierItems,
+            handoffs: sum.handoffs + row.stats.handoffs,
+          }),
+          { workspaces: 0, sessions: 0, events: 0, candidates: 0, dossierItems: 0, handoffs: 0 },
+        );
+        sendJson(res, 200, { workspaces: rows, recent, totals });
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/agents') {
+        sendJson(res, 200, { catalog: catalog(), usage: store.agentUsage() });
+        return;
+      }
       if (method === 'GET' && pathname === '/api/stats') {
         const workspaceId = url.searchParams.get('workspaceId') ?? '';
         const daysParam = url.searchParams.get('days') ?? 'all';
@@ -807,6 +927,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           lastSession,
           brief: brief.text,
           tokens: brief.tokens,
+          typed: handoffService.typed(taskId, agent),
           ...launchCommandFor(agent, workspace.rootPath, nativeId),
         });
         return;
@@ -840,6 +961,12 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         sendJson(res, 200, result);
         return;
       }
+      if (method === 'GET' && pathname === '/api/handoff/typed') {
+        const taskId = url.searchParams.get('taskId') ?? '';
+        const targetAgent = (url.searchParams.get('targetAgent') ?? 'antigravity') as AgentKind;
+        sendJson(res, 200, handoffService.typed(taskId, targetAgent));
+        return;
+      }
       if (method === 'GET' && pathname === '/api/handoff/export') {
         const taskId = url.searchParams.get('taskId') ?? '';
         const task = store.getTask(taskId);
@@ -868,6 +995,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           fields: fields ?? null,
           brief: brief.text,
           tokens: brief.tokens,
+          typed: handoffService.typed(taskId, targetAgent),
           workspace: workspace
             ? { name: workspace.name, gitRemote: workspace.gitRemote, rootPath: '<workspace>' }
             : null,

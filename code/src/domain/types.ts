@@ -153,7 +153,7 @@ export interface Task {
   workspaceId: string;
   title: string;
   goal: string;
-  status: 'open' | 'in-progress' | 'blocked' | 'done';
+  status: 'open' | 'in-progress' | 'review' | 'blocked' | 'done';
   ownerAgent?: AgentKind;
   nextStep?: string;
   acceptance?: string;

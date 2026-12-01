@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitizeEvent, sanitizeText } from '../src/infrastructure/redactor.ts';
+import { getRedactionConfig, sanitizeEvent, sanitizeText, setRedactionConfig } from '../src/infrastructure/redactor.ts';
 import type { RawEvent } from '../src/domain/types.ts';
 
 test('redacts secrets, emails, unicode home paths and proxy credentials', () => {
@@ -48,4 +48,19 @@ test('redacts private keys, passwords, AWS secrets, mongo URIs and forward-slash
   assert.ok(!text.includes('abcdefghijklmnopqrstuvwxyz123456'));
   assert.ok(text.includes('mongodb://***@localhost/db'));
   assert.ok(text.includes('C:/Users/<user>/secret.txt'));
+});
+
+test('redaction config disables built-in rules and adds literal custom terms', () => {
+  const previous = getRedactionConfig();
+  try {
+    setRedactionConfig({ disabledRules: ['email'], customTerms: ['ProjectX'] });
+    const { text, hits } = sanitizeText('a@b.com ProjectX ProjectX');
+    assert.ok(text.includes('a@b.com'));
+    assert.ok(text.includes('***'));
+    assert.ok(!text.includes('ProjectX'));
+    assert.ok(hits.some((hit) => hit.rule === 'custom-term' && hit.count === 2));
+    assert.deepEqual(getRedactionConfig(), { disabledRules: ['email'], customTerms: ['ProjectX'] });
+  } finally {
+    setRedactionConfig(previous);
+  }
 });

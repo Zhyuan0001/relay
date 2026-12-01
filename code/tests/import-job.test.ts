@@ -73,3 +73,33 @@ test('import job: cancel after a source still extracts and keeps candidates', as
     await relay.close();
   }
 });
+
+test('import preview counts sessions/events/redactions without writing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-preview-'));
+  const source = { id: 'qoder' as const, name: 'Qoder', adapter: new QoderAdapter(), roots: [join(fixturesRoot, 'qoder')] };
+  const relay = createRelayServer({
+    dbPath: join(root, 'relay.db'),
+    demoRoot: root,
+    watch: false,
+    autoSources: () => [source],
+  });
+  relay.server.listen(0, '127.0.0.1');
+  await once(relay.server, 'listening');
+  const port = (relay.server.address() as AddressInfo).port;
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/api/import/preview`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ auto: true }),
+    });
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.ok(body.totals.sessions >= 2);
+    assert.ok(body.totals.events > 0);
+    assert.equal(typeof body.totals.redactions, 'number');
+    assert.equal(relay.store.listWorkspaces().length, 0);
+    assert.equal(relay.store.listSessions('').length, 0);
+  } finally {
+    await relay.close();
+  }
+});

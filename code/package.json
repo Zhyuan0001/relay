@@ -1,6 +1,6 @@
 {
   "name": "relay",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "接力 Relay — 跨 Agent 的本地记忆与交接工作台",
@@ -20,7 +20,8 @@
     "pack:dir": "npm run build:server && electron-builder --dir",
     "dist:win": "npm run build:server && electron-builder --win portable --x64",
     "dist:linux": "npm run build:server && electron-builder --linux AppImage tar.gz --x64",
-    "dist:mac": "npm run build:server && electron-builder --mac zip --x64 --arm64"
+    "dist:mac": "npm run build:server && electron-builder --mac zip --x64 --arm64",
+    "eval": "node scripts/eval-extraction.ts"
   },
   "devDependencies": {
     "electron": "^45.4.1",

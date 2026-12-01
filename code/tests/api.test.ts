@@ -26,10 +26,30 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
 
   try {
     const meta = await call('/api/meta');
-    assert.equal(meta.version, '1.0.0');
+    assert.equal(meta.version, '1.1.0');
     const demo = await call('/api/demo', { method: 'POST' });
     const workspaceId = demo.workspace.id as string;
     assert.ok(workspaceId);
+    const redaction = await call('/api/redaction');
+    assert.ok(redaction.rules.length >= 10);
+    const redacted = await call('/api/redaction/preview', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'a@b.com sk-abcdefghijklmnop1234' }),
+    });
+    assert.ok(!redacted.text.includes('a@b.com'));
+    const customRedaction = await call('/api/redaction/preview', {
+      method: 'POST',
+      body: JSON.stringify({ disabledRules: ['email'], customTerms: ['ProjectX'], text: 'a@b.com ProjectX' }),
+    });
+    assert.ok(customRedaction.text.includes('a@b.com'));
+    assert.ok(!customRedaction.text.includes('ProjectX'));
+    const watch = await call('/api/watch');
+    assert.equal(watch.enabled, false);
+    const paused = await call('/api/watch', {
+      method: 'POST',
+      body: JSON.stringify({ paused: true }),
+    });
+    assert.equal(paused.paused, true);
     const profile = await call(`/api/project-profile?workspaceId=${workspaceId}`);
     assert.equal(profile.rootPath, demo.workspace.rootPath);
     const inbox = await call(`/api/inbox?workspaceId=${workspaceId}`);
@@ -123,6 +143,11 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
     });
     assert.match(preview.brief, /交接简报/);
     assert.ok(preview.files.length >= 2);
+    const typed = await call(`/api/handoff/typed?taskId=${encodeURIComponent(task.id)}&targetAgent=antigravity`);
+    assert.equal(typed.schemaVersion, 'relay.handoff/v1');
+    assert.equal(typed.owner, 'antigravity');
+    assert.equal(typed.nextOwner, 'antigravity');
+    assert.ok(typed.sessionPointer?.sessionId);
     const leanPreview = await call('/api/handoff/preview', {
       method: 'POST',
       body: JSON.stringify({ taskId: task.id, targetAgent: 'antigravity', fields: ['task', 'next'] }),
@@ -135,6 +160,7 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
     );
     assert.equal(handoffExport.version, '1.0');
     assert.equal(handoffExport.workspace.rootPath, '<workspace>');
+    assert.equal(handoffExport.typed.schemaVersion, 'relay.handoff/v1');
     assert.match(handoffExport.brief, /## 下一步/);
     assert.doesNotMatch(handoffExport.brief, /## 验收条件/);
     assert.doesNotMatch(handoffExport.brief, /## 证据/);
@@ -187,6 +213,12 @@ test('HTTP API: demo, inbox, dossier, task, handoff, claim, stats', async () => 
     const statsAll = await call(`/api/stats?workspaceId=${workspaceId}&days=all`);
     assert.equal(statsAll.days, 'all');
     assert.equal(statsAll.sessions, stats.sessions);
+    const globalOverview = await call('/api/overview');
+    assert.ok(globalOverview.totals.workspaces >= 1);
+    assert.ok(globalOverview.recent.length >= 1);
+    const agents = await call('/api/agents');
+    assert.ok(agents.catalog.length >= 10);
+    assert.ok(agents.usage.some((entry: any) => entry.agent === 'qoder' && entry.sessions >= 1));
     const audit = await call(`/api/audit?workspaceId=${workspaceId}`);
     assert.ok(audit.some((entry: any) => entry.action === 'candidate.accepted'));
     assert.ok(audit.some((entry: any) => entry.action === 'dossier.manual'));

@@ -29,6 +29,16 @@ export interface AutoImportResult extends ImportResult {
   cancelled?: boolean;
 }
 
+export interface AutoPreviewResult {
+  sources: number;
+  sessions: number;
+  events: number;
+  errors: number;
+  skipped: number;
+  redactions: number;
+  workspaces: Array<{ rootPath: string; name: string; sessions: number; events: number; redactions: number }>;
+}
+
 export interface AutoImportOptions {
   shouldCancel?: () => boolean;
   onProgress?: (progress: { file: string; processed: number; total: number }) => void;
@@ -177,6 +187,79 @@ export class IngestService {
       options.onProgress?.({ file, processed: index + 1, total: files.length });
     }
     result.affected = [...affected.values()];
+    return result;
+  }
+
+  async previewAuto(
+    source: { adapter: LogAdapter; roots: string[] },
+    fallbackWorkspaceId?: string,
+    options: AutoImportOptions = {},
+  ): Promise<AutoPreviewResult> {
+    const result: AutoPreviewResult = {
+      sources: 0,
+      sessions: 0,
+      events: 0,
+      errors: 0,
+      skipped: 0,
+      redactions: 0,
+      workspaces: [],
+    };
+    const groups = new Map<string, { rootPath: string; name: string; sessions: number; events: number; redactions: number }>();
+    const fallback = fallbackWorkspaceId ? this.store.getWorkspace(fallbackWorkspaceId) : undefined;
+    const files: string[] = [];
+    for (const root of source.roots) {
+      try {
+        files.push(...source.adapter.discover(root));
+      } catch {
+        continue;
+      }
+    }
+    for (let index = 0; index < files.length; index += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (options.shouldCancel?.()) break;
+      const file = files[index];
+      result.sources += 1;
+      let stat;
+      try {
+        stat = statSync(file);
+      } catch {
+        result.errors += 1;
+        continue;
+      }
+      const cursor = this.store.getSourceCursor(AUTO_SCOPE, file);
+      if (cursor && cursor.size === stat.size && cursor.mtimeMs === Math.trunc(stat.mtimeMs)) {
+        result.skipped += 1;
+        options.onProgress?.({ file, processed: index + 1, total: files.length });
+        continue;
+      }
+      let sessions: ParsedSession[];
+      try {
+        sessions = source.adapter.parse(file);
+      } catch (error) {
+        result.errors += 1;
+        continue;
+      }
+      for (const session of sessions) {
+        const rootPath = session.workspacePath ? resolve(session.workspacePath) : fallback?.rootPath ?? join(homedir(), 'Relay-Unsorted');
+        const name = session.workspacePath ? basename(rootPath) : fallback?.name ?? '未归类';
+        const group = groups.get(rootPath) ?? { rootPath, name, sessions: 0, events: 0, redactions: 0 };
+        group.sessions += 1;
+        result.sessions += 1;
+        if (session.title) result.redactions += sanitizeText(session.title).hits.reduce((sum, hit) => sum + hit.count, 0);
+        for (const event of session.events) {
+          const sanitized = sanitizeEvent({ ...event });
+          result.events += 1;
+          const hits = sanitized.hits.reduce((sum, hit) => sum + hit.count, 0);
+          result.redactions += hits;
+          group.events += 1;
+          group.redactions += hits;
+        }
+        result.errors += session.errors.length;
+        groups.set(rootPath, group);
+      }
+      options.onProgress?.({ file, processed: index + 1, total: files.length });
+    }
+    result.workspaces = [...groups.values()];
     return result;
   }
 

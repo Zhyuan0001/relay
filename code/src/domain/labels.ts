@@ -21,8 +21,9 @@ export function categoryLabel(category: CandidateCategory): string {
 }
 
 export const TASK_STATUS_LABELS: Record<Task['status'], string> = {
-  open: '进行中',
+  open: '待接手',
   'in-progress': '进行中',
+  review: '待验收',
   blocked: '被阻塞',
   done: '已完成',
 };

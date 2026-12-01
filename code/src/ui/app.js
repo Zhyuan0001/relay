@@ -89,10 +89,11 @@ const ORIGIN_LABELS = {
 const TASK_STATUS_LABELS = {
   open: '待接手',
   'in-progress': '进行中',
+  review: '待验收',
   blocked: '阻塞',
   done: '已完成',
 };
-const TASK_COLUMNS = ['open', 'in-progress', 'blocked', 'done'];
+const TASK_COLUMNS = ['open', 'in-progress', 'review', 'blocked', 'done'];
 const STATUS_LABELS = {
   ready: '就绪',
   adapter: '可指定',
@@ -111,6 +112,7 @@ const state = {
   view: 'overview',
   stats: null,
   statsDays: Number(localStorage.getItem('relay.statsDays') ?? 0) || 0,
+  timelineDays: Number(localStorage.getItem('relay.timelineDays') ?? 0) || 0,
   onboardingDismissed: localStorage.getItem('relay.onboardingDismissed') === '1',
   sessions: [],
   inbox: [],
@@ -128,6 +130,8 @@ const state = {
   selectedTaskId: null,
   selectedAgent: 'antigravity',
   catalog: [],
+  agentUsage: [],
+  overviewData: null,
   searchResults: null,
   searchQuery: '',
   selectedSessionId: null,
@@ -146,6 +150,9 @@ const state = {
   auditEntries: [],
   workspaceFiles: null,
   dataInfo: null,
+  redaction: null,
+  watchInfo: null,
+  importPreview: null,
   importJob: null,
   importTimer: null,
   importPollId: null,
@@ -232,6 +239,8 @@ async function refresh() {
     state.events = [];
     state.sessionIndex = [];
     state.sessionOverview = null;
+    state.overviewData = null;
+    state.agentUsage = [];
     state.dossierVersions = null;
     state.evidenceEvents = null;
     state.projectProfile = null;
@@ -239,11 +248,13 @@ async function refresh() {
     state.workspaceFiles = null;
     state.brief = null;
     state.dataInfo = await api('/api/data-info');
+    state.redaction = await api('/api/redaction');
+    state.watchInfo = await api('/api/watch');
     render();
     return;
   }
   const id = encodeURIComponent(state.workspaceId);
-  const [stats, sessions, inbox, dossier, tasks, events, sessionIndex, catalog, sessionOverview, projectProfile, auditEntries, dataInfo] =
+  const [stats, sessions, inbox, dossier, tasks, events, sessionIndex, agentData, overviewData, sessionOverview, projectProfile, auditEntries, dataInfo, redaction, watchInfo] =
     await Promise.all([
       api(`/api/stats?workspaceId=${id}&days=${state.statsDays || 'all'}`),
       api(`/api/sessions?workspaceId=${id}`),
@@ -252,11 +263,14 @@ async function refresh() {
       api(`/api/tasks?workspaceId=${id}`),
       api(`/api/events?workspaceId=${id}&limit=300`),
       api('/api/session-index'),
-      api('/api/catalog'),
+      api('/api/agents'),
+      api('/api/overview'),
       api(`/api/session-overview?workspaceId=${id}`),
       api(`/api/project-profile?workspaceId=${id}`),
       api(`/api/audit?workspaceId=${id}`),
       api('/api/data-info'),
+      api('/api/redaction'),
+      api('/api/watch'),
     ]);
   state.stats = stats;
   state.sessions = sessions;
@@ -267,11 +281,15 @@ async function refresh() {
   state.tasks = tasks;
   state.events = events;
   state.sessionIndex = sessionIndex;
-  state.catalog = catalog;
+  state.catalog = agentData.catalog ?? [];
+  state.agentUsage = agentData.usage ?? [];
+  state.overviewData = overviewData;
   state.sessionOverview = sessionOverview;
   state.projectProfile = projectProfile;
   state.auditEntries = auditEntries;
   state.dataInfo = dataInfo;
+  state.redaction = redaction;
+  state.watchInfo = watchInfo;
   if (!state.tasks.some((task) => task.id === state.selectedTaskId)) state.selectedTaskId = state.tasks[0]?.id ?? null;
   $('#inbox-count').textContent = inbox.length ? String(inbox.length) : '';
   render();
@@ -319,6 +337,35 @@ function onboardingCard() {
     ${step(hasWorkspace, 1, '注册或加载工作区', '加载演示数据，或注册一个本地项目目录。', hasWorkspace ? '' : '<button class="btn small primary" data-action="demo">加载演示</button>')}
     ${step(hasSessions, 2, '导入 Agent 会话', '扫描本机 harness 日志；只读、脱敏后入库。', hasSessions ? '' : '<button class="btn small" data-action="start-auto-import">扫描导入</button>')}
     ${step(hasDossier, 3, '审核并生成交接', '在收件箱采纳候选，再到任务与交接预览交接。', hasDossier ? '' : '<button class="btn small" data-action="nav" data-view="inbox">去审核</button>')}
+  </div>`;
+}
+
+function crossWorkspaceCard() {
+  const data = state.overviewData;
+  if (!data?.workspaces?.length) return '';
+  const rows = data.workspaces
+    .map(
+      (row) => `<tr class="${row.workspace.id === state.workspaceId ? 'selected-row' : ''}">
+        <td><b>${esc(row.workspace.name)}</b><div class="mono">${esc(row.workspace.rootPath)}</div></td>
+        <td>${row.stats.sessions}</td>
+        <td>${row.stats.events}</td>
+        <td>${row.stats.candidates}</td>
+        <td>${row.stats.dossierItems}</td>
+        <td class="mono">${row.lastSessionAt ? fmtTime(row.lastSessionAt) : '—'}</td>
+        <td><button class="btn small" data-action="select-workspace" data-id="${esc(row.workspace.id)}" ${row.workspace.id === state.workspaceId ? 'disabled' : ''}>切换</button></td>
+      </tr>`,
+    )
+    .join('');
+  const recent = (data.recent ?? [])
+    .map(
+      (session) => `<tr><td><span class="chip ${session.agent === 'qoder' ? 'command' : 'environment'}">${esc(agentLabel(session.agent))}</span></td>
+        <td>${esc(session.title ?? '（无标题）')}</td><td>${esc(session.workspaceName)}</td><td class="mono">${fmtTime(session.startedAt)}</td></tr>`,
+    )
+    .join('');
+  return `<div class="card" style="margin-top:14px">
+    <div class="list-head"><div><h2>跨工作区总览</h2><p class="hint">${data.totals.workspaces} 个工作区 · ${data.totals.sessions} 会话 · ${data.totals.events} 事件 · ${data.totals.handoffs} 次交接</p></div><span class="hint">只读聚合，不触发导入</span></div>
+    <div class="matrix-wrap"><table class="matrix"><thead><tr><th>工作区</th><th>会话</th><th>事件</th><th>候选</th><th>档案</th><th>最近会话</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${recent ? `<h3 style="margin-top:14px">跨 Agent 最近会话</h3><div class="matrix-wrap"><table class="matrix"><thead><tr><th>Agent</th><th>标题</th><th>工作区</th><th>开始</th></tr></thead><tbody>${recent}</tbody></table></div>` : ''}
   </div>`;
 }
 
@@ -381,6 +428,7 @@ function renderOverview() {
       </div>
       ${importCard()}
     </div>
+    ${crossWorkspaceCard()}
     ${dataManagementCard()}
   `;
 }
@@ -446,6 +494,57 @@ function dataManagementCard() {
       <button class="btn small" data-action="open-workspace-dir" ${workspace ? '' : 'disabled'}>打开工作区</button>
       <button class="btn small" data-action="export-dossier" ${workspace ? '' : 'disabled'}>导出脱敏档案 JSON</button>
       <button class="btn small dark" data-action="delete-workspace" ${workspace ? '' : 'disabled'}>删除当前工作区数据</button>
+    </div>
+    ${redactionPanel()}
+    ${watchPanel()}
+  </div>`;
+}
+
+function redactionPanel() {
+  const data = state.redaction;
+  if (!data) return '';
+  const disabled = new Set(data.config?.disabledRules ?? []);
+  const terms = (data.config?.customTerms ?? []).join('\n');
+  const rules = (data.rules ?? [])
+    .map(
+      (rule) => `<label class="check-chip"><input type="checkbox" data-rule-name="${esc(rule.name)}" ${disabled.has(rule.name) ? '' : 'checked'} /> ${esc(rule.label)}</label>`,
+    )
+    .join('');
+  return `<div class="redaction-panel">
+    <h3>脱敏规则</h3>
+    <p class="hint">修改只影响后续导入；已入库数据不会自动重写。自定义词按字面量替换，不执行正则。</p>
+    <div class="rule-grid">${rules}</div>
+    <div class="field"><label>自定义词（每行一个，2–64 字符）</label><textarea id="redaction-terms" placeholder="例如：公司内部项目名">${esc(terms)}</textarea></div>
+    <div class="field"><label>试运行文本</label><textarea id="redaction-sample" placeholder="粘贴一段含密钥/邮箱/路径的文本">我的邮箱 a@b.com，密钥 sk-abcdefghijklmnop1234</textarea></div>
+    <div class="row">
+      <button class="btn small" data-action="preview-redaction">试运行</button>
+      <button class="btn small primary" data-action="save-redaction">保存规则</button>
+    </div>
+    <pre class="redaction-preview" id="redaction-preview"></pre>
+  </div>`;
+}
+
+function readRedactionForm() {
+  return {
+    disabledRules: [...document.querySelectorAll('[data-rule-name]')]
+      .filter((input) => !input.checked)
+      .map((input) => input.dataset.ruleName)
+      .filter(Boolean),
+    customTerms: ($('#redaction-terms')?.value ?? '')
+      .split('\n')
+      .map((term) => term.trim())
+      .filter(Boolean),
+  };
+}
+
+function watchPanel() {
+  const watch = state.watchInfo;
+  if (!watch) return '';
+  return `<div class="watch-panel">
+    <div><b>文件监听</b><p class="hint">${watch.enabled ? (watch.paused ? '已暂停；自动导入不会触发' : '运行中；日志变化会自动导入') : '当前启动参数未启用 watcher'}</p></div>
+    <div class="row">
+      <button class="btn small" data-action="toggle-watch" ${watch.enabled ? '' : 'disabled'}>${watch.paused ? '恢复监听' : '暂停监听'}</button>
+      <button class="btn small" data-action="rescan-workspace">重新扫描导入</button>
     </div>
   </div>`;
 }
@@ -537,6 +636,25 @@ function importJobCard() {
     </div>`;
 }
 
+function importPreviewCard() {
+  const preview = state.importPreview;
+  if (!preview) return '';
+  const totals = preview.totals ?? {};
+  const rows = (preview.results ?? []).map((item) => {
+    const data = item.preview ?? {};
+    return `<div class="preview-source"><b>${esc(item.name)}</b><span>${data.sessions ?? 0} 会话 · ${data.events ?? 0} 事件 · 脱敏 ${data.redactions ?? 0} 处${data.skipped ? ` · 跳过 ${data.skipped} 个未变文件` : ''}${data.errors ? ` · 坏行/错误 ${data.errors}` : ''}</span></div>`;
+  }).join('');
+  return `<div class="import-preview">
+    <div class="row"><b>导入预览</b><span class="hint">不会写库，确认后才导入</span></div>
+    <p class="hint">将导入 ${totals.sessions ?? 0} 个会话、${totals.events ?? 0} 个事件，预计脱敏 ${totals.redactions ?? 0} 处；跳过 ${totals.skipped ?? 0} 个未变化文件。</p>
+    ${rows}
+    <div class="row" style="margin-top:8px">
+      <button class="btn primary" data-action="confirm-preview-import">确认导入</button>
+      <button class="btn small ghost" data-action="clear-import-preview">取消</button>
+    </div>
+  </div>`;
+}
+
 function importCard() {
   return `
     <div class="card">
@@ -544,8 +662,10 @@ function importCard() {
       <p class="hint">日志只读、入库前脱敏。优先扫描本机已安装的 harness；演示数据不会写入真实项目。</p>
       <div id="import-job-slot">${importJobCard()}</div>
       <div class="row" style="margin-bottom:10px">
-        <button class="btn primary" data-action="start-auto-import" ${state.importJob?.status === 'running' ? 'disabled' : ''}>扫描并导入已安装 Agent</button>
+        <button class="btn primary" data-action="preview-import" ${state.importJob?.status === 'running' ? 'disabled' : ''}>预览将导入的内容</button>
+        <button class="btn small" data-action="start-auto-import" ${state.importJob?.status === 'running' ? 'disabled' : ''}>直接扫描导入</button>
       </div>
+      ${importPreviewCard()}
       <div class="field"><label>注册工作区（本地目录）</label>
         <div class="row"><input id="register-path" placeholder="/path/to/project" style="flex:1" />
         <button class="btn" data-action="register">注册</button></div>
@@ -723,6 +843,8 @@ function renderTimeline() {
     return;
   }
   const active = entries.find((entry) => entry.workspace.id === state.workspaceId) ?? entries[0];
+  const since = state.timelineDays ? Date.now() - state.timelineDays * 86400000 : 0;
+  const sessions = active.sessions.filter((session) => !since || Date.parse(session.startedAt) >= since);
   const total = entries.reduce((sum, entry) => sum + entry.sessions.length, 0);
   $('#view-timeline').innerHTML = `${sessionOverviewCard()}<div class="card">
     <div class="list-head"><h2>会话库 · ${entries.length} 个工作区</h2><span class="hint">共 ${total} 个会话，点击进入回合详情</span></div>
@@ -736,12 +858,20 @@ function renderTimeline() {
       )
       .join('')}</div>
     <div class="list-head" style="margin-top:18px">
-      <h3>${esc(active.workspace.name)} · ${active.sessions.length} 会话</h3>
-      <input class="list-search" data-filter-row="library" placeholder="筛选会话（标题/agent）" aria-label="筛选会话" />
+      <h3>${esc(active.workspace.name)} · ${sessions.length} 会话</h3>
+      <div class="row">
+        <select id="timeline-days" aria-label="会话时间范围">
+          <option value="0" ${state.timelineDays === 0 ? 'selected' : ''}>全部时间</option>
+          <option value="7" ${state.timelineDays === 7 ? 'selected' : ''}>最近 7 天</option>
+          <option value="30" ${state.timelineDays === 30 ? 'selected' : ''}>最近 30 天</option>
+          <option value="90" ${state.timelineDays === 90 ? 'selected' : ''}>最近 90 天</option>
+        </select>
+        <input class="list-search" data-filter-row="library" placeholder="筛选会话（标题/agent）" aria-label="筛选会话" />
+      </div>
     </div>
     <div class="session-list">${
-      active.sessions.length
-        ? active.sessions
+      sessions.length
+        ? sessions
             .map(
               (session) => `<div class="session-card" data-action="open-session" data-id="${esc(session.id)}"
                 data-filter-item="library" data-search="${esc(
@@ -758,7 +888,7 @@ function renderTimeline() {
               </div>`,
             )
             .join('')
-        : '<div class="empty">该工作区还没有会话</div>'
+        : '<div class="empty">当前时间范围内没有会话</div>'
     }</div>
   </div>`;
 }
@@ -1072,10 +1202,11 @@ function renderAgents() {
     $('#view-agents').innerHTML = emptyState('还没有台账', '加载工作区后刷新，或等待演示数据初始化。');
     return;
   }
+  const usage = new Map((state.agentUsage ?? []).map((entry) => [entry.agent, entry]));
   $('#view-agents').innerHTML = `<div class="card">
-    <div class="list-head"><h2>Agent 台账 · ${state.catalog.length}</h2><span class="hint">检测本机安装、格式/版本探测、提取能力</span></div>
+    <div class="list-head"><h2>Agent 台账 · ${state.catalog.length}</h2><span class="hint">检测本机安装、格式/版本探测、提取能力、用量</span></div>
     <div class="matrix-wrap"><table class="matrix">
-      <thead><tr><th>Agent</th><th>检测</th><th>提取</th><th>版本 / 格式</th><th>hooks</th><th>MCP</th><th>规则文件</th><th>状态</th></tr></thead>
+      <thead><tr><th>Agent</th><th>检测</th><th>提取</th><th>版本 / 格式</th><th>用量</th><th>hooks</th><th>MCP</th><th>规则文件</th><th>状态</th></tr></thead>
       <tbody>${state.catalog
         .map(
           (agent) => `<tr>
@@ -1091,6 +1222,7 @@ function renderAgents() {
                   : `<span class="cap no">格式未知</span><div class="session-meta">${esc(agent.probe.detail ?? '')}</div>`
                 : '<span class="cap no">—</span>'
             }</td>
+            <td>${usage.get(agent.id) ? `${usage.get(agent.id).sessions} 会话 / ${usage.get(agent.id).events} 事件<div class="session-meta">${usage.get(agent.id).lastSessionAt ? fmtTime(usage.get(agent.id).lastSessionAt) : ''}</div>` : '<span class="hint">—</span>'}</td>
             <td>${cap(agent.capabilities.hooks)}</td>
             <td>${cap(agent.capabilities.mcp)}</td>
             <td>${agent.capabilities.rules.map((rule) => `<span class="mono">${esc(rule)}</span>`).join('<br>')}</td>
@@ -1203,6 +1335,7 @@ function handoffPreviewCard(preview) {
     <div class="file-plans">${files}</div>
     <div class="row" style="margin-top:10px">
       <button class="btn primary" data-action="confirm-handoff" ${preview.conflicts.length ? 'disabled' : ''}>确认写入</button>
+      <button class="btn small" data-action="copy-typed-handoff">复制 typed handoff</button>
       <button class="btn small" data-action="cancel-handoff-preview">取消</button>
     </div>
   </div>`;
@@ -1456,6 +1589,19 @@ async function seedDemo() {
   toast('演示数据已加载');
 }
 
+async function startAutoImport() {
+  if (state.importJob?.status === 'running') return;
+  state.importPreview = null;
+  const job = await api('/api/import/jobs', {
+    method: 'POST',
+    body: JSON.stringify({ workspaceId: state.workspaceId || undefined, auto: true }),
+  });
+  state.importJob = job;
+  updateImportJobSlot(null);
+  pollImportJob(job.id);
+  toast(job.status === 'running' ? '已开始扫描本机 Agent 日志' : '扫描任务已结束');
+}
+
 async function onAction(action, element) {
   if (action === 'demo') return seedDemo();
   if (action === 'dismiss-onboarding') {
@@ -1498,6 +1644,7 @@ async function onAction(action, element) {
     state.handoff = null;
     state.handoffPreview = null;
     state.handoffFields = [...HANDOFF_FIELDS];
+    state.importPreview = null;
     await loadWorkspaces();
     await refresh();
     return;
@@ -1610,6 +1757,43 @@ async function onAction(action, element) {
   }
   if (action === 'copy-workspace') {
     await copyText(state.selectedSession?.workspacePath ?? currentWorkspace()?.rootPath ?? '', '工作区路径已复制');
+    return;
+  }
+  if (action === 'save-redaction') {
+    const form = readRedactionForm();
+    state.redaction = await api('/api/redaction', {
+      method: 'POST',
+      body: JSON.stringify(form),
+    });
+    renderOverview();
+    toast('脱敏规则已保存，后续导入生效');
+    return;
+  }
+  if (action === 'preview-redaction') {
+    const text = $('#redaction-sample')?.value ?? '';
+    const form = readRedactionForm();
+    const result = await api('/api/redaction/preview', {
+      method: 'POST',
+      body: JSON.stringify({ ...form, text }),
+    });
+    const target = $('#redaction-preview');
+    if (target) {
+      target.textContent = `${result.text}\n\n命中：${(result.hits ?? []).map((hit) => `${hit.rule}×${hit.count}`).join('、') || '无'}`;
+    }
+    return;
+  }
+  if (action === 'toggle-watch') {
+    const result = await api('/api/watch', {
+      method: 'POST',
+      body: JSON.stringify({ paused: !state.watchInfo?.paused }),
+    });
+    state.watchInfo = result;
+    renderOverview();
+    toast(result.paused ? '已暂停文件监听' : '已恢复文件监听');
+    return;
+  }
+  if (action === 'rescan-workspace') {
+    await startAutoImport();
     return;
   }
   if (action === 'copy-data-dir') {
@@ -1819,15 +2003,27 @@ async function onAction(action, element) {
     return;
   }
   if (action === 'start-auto-import' || action === 'auto-import') {
+    await startAutoImport();
+    return;
+  }
+  if (action === 'preview-import') {
     if (state.importJob?.status === 'running') return;
-    const job = await api('/api/import/jobs', {
+    const preview = await api('/api/import/preview', {
       method: 'POST',
       body: JSON.stringify({ workspaceId: state.workspaceId || undefined, auto: true }),
     });
-    state.importJob = job;
-    updateImportJobSlot(null);
-    pollImportJob(job.id);
-    toast(job.status === 'running' ? '已开始扫描本机 Agent 日志' : '扫描任务已结束');
+    state.importPreview = preview;
+    renderOverview();
+    toast(`预览：${preview.totals.sessions} 会话 / ${preview.totals.events} 事件 / 脱敏 ${preview.totals.redactions} 处`);
+    return;
+  }
+  if (action === 'confirm-preview-import') {
+    await startAutoImport();
+    return;
+  }
+  if (action === 'clear-import-preview') {
+    state.importPreview = null;
+    renderOverview();
     return;
   }
   if (action === 'cancel-import') {
@@ -2004,6 +2200,15 @@ async function onAction(action, element) {
     await exportHandoffJson();
     return;
   }
+  if (action === 'copy-typed-handoff') {
+    const preview = state.handoffPreview;
+    if (!preview) return;
+    const typed = await api(
+      `/api/handoff/typed?taskId=${encodeURIComponent(preview.task.id)}&targetAgent=${encodeURIComponent(preview.targetAgent)}`,
+    );
+    await copyText(JSON.stringify(typed, null, 2), '已复制 typed handoff JSON');
+    return;
+  }
   if (action === 'confirm-handoff') {
     const preview = state.handoffPreview;
     if (!preview) return;
@@ -2101,6 +2306,7 @@ $('#workspace-select').addEventListener('change', async (event) => {
   localStorage.setItem('relay.workspaceId', state.workspaceId ?? '');
   state.brief = null;
   state.handoff = null;
+  state.importPreview = null;
   state.taskSuggestions = [];
   closeDrawer();
   state.projectionPlans = [];
@@ -2150,6 +2356,12 @@ document.addEventListener('change', (event) => {
   if (!(target instanceof HTMLElement)) return;
   if (target.matches('[data-inbox-filter]')) {
     applyInboxFilters();
+    return;
+  }
+  if (target.id === 'timeline-days') {
+    state.timelineDays = Number(target.value) || 0;
+    localStorage.setItem('relay.timelineDays', String(state.timelineDays));
+    renderTimeline();
     return;
   }
   if (target.id === 'inbox-select-all') {

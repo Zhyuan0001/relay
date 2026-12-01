@@ -59,6 +59,8 @@ test('extraction dedupes punctuation variants and task status/claim flow updates
       title: '任务板状态',
       goal: '验证状态流转',
     });
+    env.store.updateTaskStatus(task.id, 'review');
+    assert.equal(env.store.getTask(task.id)?.status, 'review');
     env.store.updateTaskStatus(task.id, 'blocked');
     assert.equal(env.store.getTask(task.id)?.status, 'blocked');
 
